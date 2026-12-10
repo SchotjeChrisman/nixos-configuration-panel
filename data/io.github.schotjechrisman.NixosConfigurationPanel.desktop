@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Configuration
+GenericName=NixOS Configuration Panel
+Comment=Browse the options of this NixOS system
+Exec=nixos-configuration-panel
+Icon=preferences-system
+Terminal=false
+Categories=GTK;Settings;System;
+Keywords=nixos;options;settings;configuration;
