@@ -2,10 +2,11 @@
 
 A settings window for NixOS, built with GTK 4 and libadwaita.
 
-It is at an early stage. Today it lets you browse and search every option of
-your system: a plain label, what the option does, its type, its default and
-the file that declares it. Options your configuration sets show their value
-and the file that sets them. It changes nothing yet.
+It is at an early stage. It lets you browse and search every option of your
+system: a plain label, what the option does, its type, its default and the file
+that declares it. Options your configuration sets show their value and the file
+that sets them. Switches, choices, numbers and text can be changed and saved
+into a file of the panel's own; applying them is still up to `nixos-rebuild`.
 
 ## Install
 
@@ -23,7 +24,12 @@ NixOS 26.05 and needs libadwaita 1.9 or newer.
     nixosConfigurations.my-machine = nixpkgs.lib.nixosSystem {
       modules = [
         nixos-configuration-panel.nixosModules.default
-        { programs.nixos-configuration-panel.enable = true; }
+        {
+          programs.nixos-configuration-panel = {
+            enable = true;
+            owner = "alice"; # the user who changes the configuration
+          };
+        }
       ];
     };
   };
@@ -37,18 +43,31 @@ NixOS builds that list as part of its own documentation, so
 NixOS itself; to include the options of your own modules, also set
 `documentation.nixos.includeAllModules = true`.
 
-To show current values, the panel evaluates your configuration with
-`nix-instantiate`, as your own user, and keeps the result for the next start.
-It finds the configuration the way `nixos-rebuild` does: the flake that
-`/etc/nixos/flake.nix` points to, built for this machine's host name, else
-`/etc/nixos/configuration.nix`. If yours lives elsewhere, name its folder:
+The panel works on a configuration in a folder of its own,
+`/var/lib/nixos-configuration-panel`, which the module creates for `owner`,
+readable by them alone. On its first start the panel offers to copy the
+configuration your system was built from (the flake `/etc/nixos/flake.nix`
+points to, else `/etc/nixos`) into it, git history included. To use a folder
+you already have instead, name it:
 
 ```nix
 programs.nixos-configuration-panel.configuration = "/srv/nixos";
 ```
 
-Only options set in that folder's own files are read, and only plain ones:
+The folder holds a flake, built for this machine's host name, or a
+`configuration.nix`. To show current values, the panel evaluates it with
+`nix-instantiate`, as your own user, and keeps the result for the next start.
+Only options set in the folder's own files are read, and only plain ones:
 switches, numbers, text and lists of those.
+
+Changes are saved to `nixos-configuration-panel/<host name>.json` in that
+folder, with a module beside it, `<host name>.nix`, that sets them. Its values
+win over hand-written ones and lose to `lib.mkForce`. The panel never edits
+your own files: it asks you to add the import yourself and shows the line,
+`imports = [ ./nixos-configuration-panel/<host name>.nix ];`. In a git
+folder the panel marks its two files with `git add --intent-to-add`, or the
+flake would not see them. Saved changes take effect when you rebuild from the
+folder, for example `sudo nixos-rebuild switch --flake /var/lib/nixos-configuration-panel#<host name>`.
 
 To try the panel without installing it, give it any `options.json`:
 
