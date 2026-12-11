@@ -11,6 +11,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::configuration::Configuration;
+use crate::panel_file;
 
 const READER: &str = include_str!("../data/values.nix");
 /// Each option that aborts the evaluation costs one more evaluation.
@@ -27,6 +28,8 @@ pub struct SetValue {
     pub could_not_be_read: bool,
     /// Relative to the configuration's folder.
     pub files: Vec<String>,
+    /// Of the definitions that count; lower wins.
+    pub priority: i64,
 }
 
 impl SetValue {
@@ -38,10 +41,30 @@ impl SetValue {
             display(&self.value)
         }
     }
+
+    /// Set at a priority the panel's own values cannot beat (`lib.mkForce`).
+    pub fn is_forced(&self) -> bool {
+        self.priority < panel_file::PRIORITY
+    }
 }
 
 /// Keyed by option path.
 pub type Values = HashMap<Vec<String>, SetValue>;
+
+/// What one evaluation of the configuration told.
+#[derive(Debug, Default)]
+pub struct Reading {
+    pub values: Values,
+    /// Whether the configuration imports the module the panel writes.
+    pub is_imported: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawReading {
+    is_imported: bool,
+    values: Vec<RawEntry>,
+}
 
 #[derive(Deserialize)]
 struct RawEntry {
@@ -49,21 +72,28 @@ struct RawEntry {
     value: Value,
     failed: bool,
     files: Vec<String>,
+    priority: i64,
 }
 
-pub fn parse(json: &str) -> Result<Values, serde_json::Error> {
-    let entries: Vec<RawEntry> = serde_json::from_str(json)?;
-    Ok(entries
+pub fn parse(json: &str) -> Result<Reading, serde_json::Error> {
+    let reading: RawReading = serde_json::from_str(json)?;
+    let values = reading
+        .values
         .into_iter()
         .map(|entry| {
             let value = SetValue {
                 value: entry.value,
                 could_not_be_read: entry.failed,
                 files: entry.files,
+                priority: entry.priority,
             };
             (entry.loc, value)
         })
-        .collect())
+        .collect();
+    Ok(Reading {
+        values,
+        is_imported: reading.is_imported,
+    })
 }
 
 /// Evaluates the configuration and returns the values as JSON. Takes seconds,
@@ -138,7 +168,7 @@ fn display(value: &Value) -> String {
     }
 }
 
-pub fn cached() -> Option<Values> {
+pub fn cached() -> Option<Reading> {
     let json = match std::fs::read_to_string(cache_file()) {
         Ok(json) => json,
         Err(error) if error.kind() == ErrorKind::NotFound => return None,
@@ -211,13 +241,16 @@ mod tests {
 
     #[test]
     fn parses_values_by_option_path() {
-        let values = parse(
-            r#"[{"loc":["services","openssh","enable"],"value":true,"failed":false,"files":["configuration.nix"]}]"#,
+        let reading = parse(
+            r#"{"isImported":true,"values":[{"loc":["services","openssh","enable"],"value":true,"failed":false,"files":["configuration.nix"],"priority":50}]}"#,
         )
         .unwrap();
         let path: Vec<String> = ["services", "openssh", "enable"].map(String::from).into();
-        assert_eq!(values[&path].value, Value::Bool(true));
-        assert_eq!(values[&path].files, ["configuration.nix"]);
+        let value = &reading.values[&path];
+        assert!(reading.is_imported);
+        assert_eq!(value.value, Value::Bool(true));
+        assert_eq!(value.files, ["configuration.nix"]);
+        assert!(value.is_forced());
     }
 
     #[test]

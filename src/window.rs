@@ -1,6 +1,5 @@
 //! The main window: a sidebar of top-level groups beside the pages.
 
-use std::cell::RefCell;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -8,92 +7,109 @@ use adw::prelude::*;
 use crate::label::{by_label, plain_label};
 use crate::options::Group;
 use crate::pages::{self, Browser};
-use crate::{configuration, values};
+use crate::panel::Panel;
 
 const WINDOW_TITLE: &str = "Configuration";
 const DEFAULT_WIDTH: i32 = 1080;
 const DEFAULT_HEIGHT: i32 = 740;
 
 pub fn present(application: &adw::Application, options: Result<Group, String>) {
-    let content = match options {
-        Ok(root) => browser_layout(Rc::new(root)),
-        Err(problem) => missing_option_list(&problem),
-    };
     let window = adw::ApplicationWindow::new(application);
     window.set_title(Some(WINDOW_TITLE));
     window.set_default_size(DEFAULT_WIDTH, DEFAULT_HEIGHT);
-    window.set_content(Some(&content));
+    match options {
+        Ok(root) => {
+            let panel = Panel::new(Rc::new(root));
+            window.set_content(Some(&browser_layout(&panel)));
+            ask_before_closing_unsaved(&window, &panel);
+            panel.start();
+        }
+        Err(problem) => window.set_content(Some(&missing_option_list(&problem))),
+    }
     window.present();
 }
 
-fn browser_layout(root: Rc<Group>) -> gtk::Widget {
-    let browser = Browser {
-        root,
-        values: Rc::new(RefCell::new(values::cached().unwrap_or_default())),
-        navigation: adw::NavigationView::new(),
-        sidebar: adw::Sidebar::new(),
-    };
-    let reading = adw::Spinner::new();
-    reading.set_tooltip_text(Some("Reading the configuration"));
+fn browser_layout(panel: &Rc<Panel>) -> gtk::Widget {
+    let browser = &panel.browser;
+    panel
+        .reading
+        .set_tooltip_text(Some("Reading the configuration"));
+    keep_banner_under_header(&panel.banner, &browser.navigation);
     let split_view = adw::NavigationSplitView::new();
-    split_view.set_sidebar(Some(&sidebar_page(&browser, &reading)));
+    split_view.set_sidebar(Some(&sidebar_page(browser, &panel.reading)));
     split_view.set_content(Some(&adw::NavigationPage::new(
         &browser.navigation,
         WINDOW_TITLE,
     )));
-    let notices = adw::ToastOverlay::new();
-    notices.set_child(Some(&split_view));
-    read_values(browser, reading, notices.clone());
-    notices.upcast()
+    panel.notices.set_child(Some(&split_view));
+    panel.notices.clone().upcast()
 }
 
-/// Shows values as soon as Nix has read them. Until then the rows show the
-/// values kept from the last run, or the defaults on a first run.
-fn read_values(browser: Browser, reading: adw::Spinner, notices: adw::ToastOverlay) {
-    let configuration = match configuration::find() {
-        Ok(configuration) => configuration,
-        Err(problem) => {
-            reading.set_visible(false);
-            return show_problem(&notices, problem);
-        }
-    };
-    gtk::glib::spawn_future_local(async move {
-        let result = gtk::gio::spawn_blocking(move || values::read(&configuration))
-            .await
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-        reading.set_visible(false);
-        let json = match result {
-            Ok(json) => json,
-            Err(problem) => return show_problem(&notices, problem),
-        };
-        match values::parse(&json) {
-            Ok(values) => {
-                *browser.values.borrow_mut() = values;
-                pages::show_new_values(&browser);
+/// Every page has a header of its own, so the banner moves to the page shown,
+/// where libadwaita puts banners: just below the header.
+fn keep_banner_under_header(banner: &adw::Banner, navigation: &adw::NavigationView) {
+    navigation.connect_visible_page_notify({
+        let banner = banner.clone();
+        move |navigation| {
+            let Some(layout) = navigation
+                .visible_page()
+                .and_then(|page| page.child())
+                .and_downcast::<adw::ToolbarView>()
+            else {
+                return;
+            };
+            let current = banner
+                .ancestor(adw::ToolbarView::static_type())
+                .and_downcast::<adw::ToolbarView>();
+            if current.as_ref() == Some(&layout) {
+                return;
             }
-            Err(problem) => return show_problem(&notices, problem.to_string()),
-        }
-        if let Err(problem) = values::remember(&json) {
-            eprintln!("Could not keep the values for the next run: {problem}");
+            if let Some(current) = current {
+                current.remove(&banner);
+            }
+            layout.add_top_bar(&banner);
         }
     });
 }
 
-/// Stays until dismissed: without values the rows show only defaults.
-fn show_problem(notices: &adw::ToastOverlay, problem: String) {
-    let notice = adw::Toast::new("Could not read the configuration");
-    notice.set_timeout(0);
-    notice.set_button_label(Some("Details"));
-    notice.connect_button_clicked({
-        let notices = notices.clone();
-        move |_| {
-            let dialog =
-                adw::AlertDialog::new(Some("Could not read the configuration"), Some(&problem));
-            dialog.add_response("close", "Close");
-            dialog.present(Some(&notices));
+fn ask_before_closing_unsaved(window: &adw::ApplicationWindow, panel: &Rc<Panel>) {
+    window.connect_close_request({
+        let panel = panel.clone();
+        move |window| {
+            let unsaved = panel.unsaved_count();
+            if unsaved == 0 {
+                return gtk::glib::Propagation::Proceed;
+            }
+            let dialog = adw::AlertDialog::new(
+                Some("Save changes?"),
+                Some(&if unsaved == 1 {
+                    "1 change has not been saved.".to_string()
+                } else {
+                    format!("{unsaved} changes have not been saved.")
+                }),
+            );
+            dialog.add_response("cancel", "Cancel");
+            dialog.add_response("discard", "Discard");
+            dialog.add_response("save", "Save");
+            dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
+            dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
+            dialog.set_default_response(Some("save"));
+            dialog.connect_response(None, {
+                let panel = panel.clone();
+                let window = window.clone();
+                move |_, response| match response {
+                    "discard" => {
+                        panel.discard();
+                        window.close();
+                    }
+                    "save" if panel.save() => window.close(),
+                    _ => {}
+                }
+            });
+            dialog.present(Some(window));
+            gtk::glib::Propagation::Stop
         }
     });
-    notices.add_toast(notice);
 }
 
 fn sidebar_page(browser: &Browser, reading: &adw::Spinner) -> adw::NavigationPage {

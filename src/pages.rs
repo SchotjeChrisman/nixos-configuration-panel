@@ -1,29 +1,33 @@
 //! The pages shown beside the sidebar: one per option group, and search.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use adw::prelude::*;
 
-use crate::details;
+use crate::changes::Changes;
 use crate::label::{breadcrumb, by_label, first_sentence, plain_label};
+use crate::option_row::{option_row, plain_text_row, value_label};
 use crate::options::{Group, OptionInfo};
 use crate::search::search;
-use crate::values::{SetValue, Values};
+use crate::values::Values;
 
 const SEARCH_PAGE_TAG: &str = "search";
 /// A group page's tag is this followed by the group's path, one name per line.
 const GROUP_PAGE_TAG: &str = "group\n";
 const MOST_RESULTS_PER_LIST: usize = 50;
-const DESCRIPTION_LINES_ON_A_ROW: i32 = 2;
-const WIDEST_VALUE_IN_CHARACTERS: i32 = 24;
 const ROWS_ADDED_PER_FRAME: usize = 40;
 
-/// What a page needs to open further pages.
+/// What a page needs to open further pages and to change options.
 #[derive(Clone)]
 pub struct Browser {
     pub root: Rc<Group>,
     pub values: Rc<RefCell<Values>>,
+    pub changes: Rc<RefCell<Changes>>,
+    /// Whether rows offer controls: the panel's file can be written and is imported.
+    pub can_edit: Rc<Cell<bool>>,
+    /// Called after each change a row makes.
+    pub on_change: Rc<dyn Fn()>,
     pub navigation: adw::NavigationView,
     pub sidebar: adw::Sidebar,
 }
@@ -47,7 +51,8 @@ pub fn show_search(browser: &Browser) {
     }
 }
 
-/// Rebuilds the open group pages, for values that arrived after they were made.
+/// Rebuilds the open group pages, for values that arrived after they were made
+/// and after editing was turned on or off.
 pub fn show_new_values(browser: &Browser) {
     let stack = browser.navigation.navigation_stack();
     for position in 0..stack.n_items() {
@@ -265,32 +270,6 @@ fn parent_breadcrumb(path: &[String]) -> String {
     breadcrumb(&path[..path.len().saturating_sub(1)])
 }
 
-/// A row for one option: its label, a line of explanation, and the value the
-/// configuration gives it, else its default, dimmed. Pressing it opens the
-/// option's details.
-fn option_row(browser: &Browser, option: &OptionInfo, subtitle: &str) -> adw::ActionRow {
-    let name = option.path.last().map(String::as_str).unwrap_or_default();
-    let row = plain_text_row(&plain_label(name), subtitle);
-    let set_value = browser.values.borrow().get(&option.path).cloned();
-    match (&set_value, &option.default) {
-        (Some(set_value), _) => row.add_suffix(&set_value_label(set_value)),
-        (None, Some(default)) => row.add_suffix(&value_label(&first_line(default))),
-        (None, None) => {}
-    }
-    row.set_activatable(true);
-    row.connect_activated({
-        let option = option.clone();
-        move |row| details::present(&option, set_value.as_ref(), row)
-    });
-    row
-}
-
-fn set_value_label(set_value: &SetValue) -> gtk::Label {
-    let label = value_label(&set_value.shown());
-    label.remove_css_class("dim-label");
-    label
-}
-
 /// A row that opens the page of a group.
 fn group_row(browser: &Browser, group: &Group, subtitle: &str) -> adw::ActionRow {
     let name = group.path.last().map(String::as_str).unwrap_or_default();
@@ -308,34 +287,4 @@ fn group_row(browser: &Browser, group: &Group, subtitle: &str) -> adw::ActionRow
         }
     });
     row
-}
-
-/// Option names and descriptions contain `<` and `&`, which a row would
-/// otherwise read as markup.
-fn plain_text_row(title: &str, subtitle: &str) -> adw::ActionRow {
-    let row = adw::ActionRow::new();
-    row.set_use_markup(false);
-    row.set_title(title);
-    row.set_subtitle(subtitle);
-    row.set_subtitle_lines(DESCRIPTION_LINES_ON_A_ROW);
-    row
-}
-
-fn value_label(value: &str) -> gtk::Label {
-    gtk::Label::builder()
-        .label(value)
-        .ellipsize(gtk::pango::EllipsizeMode::End)
-        .max_width_chars(WIDEST_VALUE_IN_CHARACTERS)
-        .css_classes(["dim-label"])
-        .build()
-}
-
-fn first_line(text: &str) -> String {
-    let mut lines = text.lines();
-    let first = lines.next().unwrap_or_default();
-    if lines.next().is_some() {
-        format!("{first} …")
-    } else {
-        first.to_string()
-    }
 }

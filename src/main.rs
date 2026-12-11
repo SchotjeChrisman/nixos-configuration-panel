@@ -1,9 +1,15 @@
+mod changes;
 mod configuration;
+mod control;
 mod details;
 mod label;
+mod option_row;
 mod options;
 mod pages;
+mod panel;
+mod panel_file;
 mod search;
+mod setup;
 mod values;
 mod window;
 

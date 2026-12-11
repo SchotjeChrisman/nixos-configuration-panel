@@ -1,5 +1,5 @@
 # The values a configuration's own files give to plain options (switches, numbers, text, lists of
-# those), as JSON. Options set only by NixOS itself are left out: forcing them can abort the whole
+# those), and whether it imports the panel's module, as JSON. Options set only by NixOS itself are left out: forcing them can abort the whole
 # evaluation in ways builtins.tryEval cannot catch, so the panel passes those it has seen abort in
 # `skip` and asks again.
 {
@@ -58,7 +58,12 @@ let
   # configuration's own files are asked, which leaves almost all of those out.
   ownWords =
     let
-      nixFiles = builtins.filter (lib.hasSuffix ".nix") (lib.filesystem.listFilesRecursive root);
+      # The panel's own values are JSON, read by a module beside them.
+      isRead =
+        file:
+        lib.hasSuffix ".nix" file
+        || lib.hasInfix "/nixos-configuration-panel/" file && lib.hasSuffix ".json" file;
+      nixFiles = builtins.filter isRead (map toString (lib.filesystem.listFilesRecursive root));
       words = file: builtins.filter builtins.isString (builtins.split "[^A-Za-z0-9_'-]+" (builtins.readFile file));
     in
     builtins.listToAttrs (
@@ -70,17 +75,29 @@ let
   isMentioned = option: builtins.all (part: ownWords ? ${part}) option.loc;
   # The panel finds the option to skip by this context line, because the abort itself often
   # names another option that this one's definitions depend on.
-  isShown =
+  isSetByOwnFiles =
     option:
     let
       name = lib.showOption option.loc;
     in
     !(option.internal or false)
     && option.visible or true == true
-    && isPlainType option.type
     && !builtins.elem name skipped
     && isMentioned option
     && builtins.addErrorContext "while reading option ${name} for the panel" (ownFiles option != [ ]);
+  isShown = option: isPlainType option.type && isSetByOwnFiles option;
+
+  # The options inside a submodule (services.openssh.settings.PermitRootLogin) are evaluated
+  # with it, and are found in its evaluation.
+  isOpened =
+    option:
+    option.type.name == "submodule" && option ? valueMeta.configuration && isSetByOwnFiles option;
+  withSubOptions =
+    option:
+    if isOpened option then
+      lib.concatMap withSubOptions (lib.collect lib.isOption option.valueMeta.configuration.options)
+    else
+      [ option ];
 
   # Paths are written as text: builtins.toJSON would copy them into the store.
   plain =
@@ -101,9 +118,16 @@ let
     in
     {
       inherit (option) loc;
+      priority = option.highestPrio;
       value = if result.success then result.value else null;
       failed = !result.success;
       files = map (file: lib.removePrefix "${root}/" (toString file)) (ownFiles option);
     };
 in
-map read (builtins.filter isShown (lib.collect lib.isOption system.options))
+{
+  # Declared by the module the panel writes beside its values.
+  isImported = system.options ? nixos-configuration-panel;
+  values = map read (
+    builtins.filter isShown (lib.concatMap withSubOptions (lib.collect lib.isOption system.options))
+  );
+}

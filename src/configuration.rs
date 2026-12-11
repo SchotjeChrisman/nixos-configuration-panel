@@ -1,14 +1,15 @@
-//! Where the system's configuration is, by nixos-rebuild's rule: the flake that
-//! `/etc/nixos/flake.nix` points to, else `/etc/nixos/configuration.nix`, for
-//! this machine's host name. The panel's NixOS module can name another folder.
+//! Where the configuration the panel reads and changes is: the panel's own
+//! folder, which its NixOS module names, for this machine's host name. As with
+//! nixos-rebuild, a `flake.nix` that is a symlink leads to the folder it points into.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-/// Written by the panel's NixOS module when it names the folder.
+/// Written by the panel's NixOS module.
 const LOCATION_FILE: &str = "/etc/nixos-configuration-panel/configuration";
-const DEFAULT_FOLDER: &str = "/etc/nixos";
+const DEFAULT_FOLDER: &str = "/var/lib/nixos-configuration-panel";
 
+#[derive(Clone)]
 pub struct Configuration {
     pub folder: PathBuf,
     pub host: String,
@@ -28,7 +29,7 @@ pub fn find() -> Result<Configuration, String> {
 }
 
 /// `flake.nix` may be a symlink into the real flake, which is what nixos-rebuild builds.
-fn flake_folder(folder: &Path) -> PathBuf {
+pub fn flake_folder(folder: &Path) -> PathBuf {
     std::fs::canonicalize(folder.join("flake.nix"))
         .ok()
         .and_then(|flake| flake.parent().map(Path::to_path_buf))
