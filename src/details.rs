@@ -4,11 +4,12 @@ use adw::prelude::*;
 
 use crate::label::{plain_label, plain_text};
 use crate::options::OptionInfo;
+use crate::values::SetValue;
 
 const DIALOG_WIDTH: i32 = 480;
 const DIALOG_HEIGHT: i32 = 560;
 
-pub fn present(option: &OptionInfo, parent: &impl IsA<gtk::Widget>) {
+pub fn present(option: &OptionInfo, set_value: Option<&SetValue>, parent: &impl IsA<gtk::Widget>) {
     let name = option.path.last().map(String::as_str).unwrap_or_default();
     let page = adw::PreferencesPage::new();
 
@@ -17,6 +18,14 @@ pub fn present(option: &OptionInfo, parent: &impl IsA<gtk::Widget>) {
         let explanation = adw::PreferencesGroup::new();
         explanation.add(&paragraphs(&description));
         page.add(&explanation);
+    }
+
+    if let Some(set_value) = set_value {
+        let in_configuration = adw::PreferencesGroup::new();
+        in_configuration.set_title("In your configuration");
+        in_configuration.add(&fact_row("Value", &set_value.shown()));
+        in_configuration.add(&fact_row("Set in", &set_value.files.join("\n")));
+        page.add(&in_configuration);
     }
 
     let facts = adw::PreferencesGroup::new();

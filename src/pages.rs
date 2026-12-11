@@ -1,5 +1,6 @@
 //! The pages shown beside the sidebar: one per option group, and search.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -8,8 +9,11 @@ use crate::details;
 use crate::label::{breadcrumb, by_label, first_sentence, plain_label};
 use crate::options::{Group, OptionInfo};
 use crate::search::search;
+use crate::values::{SetValue, Values};
 
 const SEARCH_PAGE_TAG: &str = "search";
+/// A group page's tag is this followed by the group's path, one name per line.
+const GROUP_PAGE_TAG: &str = "group\n";
 const MOST_RESULTS_PER_LIST: usize = 50;
 const DESCRIPTION_LINES_ON_A_ROW: i32 = 2;
 const WIDEST_VALUE_IN_CHARACTERS: i32 = 24;
@@ -19,6 +23,7 @@ const ROWS_ADDED_PER_FRAME: usize = 40;
 #[derive(Clone)]
 pub struct Browser {
     pub root: Rc<Group>,
+    pub values: Rc<RefCell<Values>>,
     pub navigation: adw::NavigationView,
     pub sidebar: adw::Sidebar,
 }
@@ -42,14 +47,62 @@ pub fn show_search(browser: &Browser) {
     }
 }
 
+/// Rebuilds the open group pages, for values that arrived after they were made.
+pub fn show_new_values(browser: &Browser) {
+    let stack = browser.navigation.navigation_stack();
+    for position in 0..stack.n_items() {
+        let Some(page) = stack.item(position).and_downcast::<adw::NavigationPage>() else {
+            continue;
+        };
+        let Some(path) = page.tag().and_then(|tag| group_path(&tag)) else {
+            continue;
+        };
+        let layout = page.child().and_downcast::<adw::ToolbarView>();
+        if let (Some(layout), Some(group)) = (layout, browser.root.find(&path)) {
+            layout.set_content(Some(&group_contents(browser, group)));
+        }
+    }
+}
+
+fn group_path(tag: &str) -> Option<Vec<String>> {
+    let path = tag.strip_prefix(GROUP_PAGE_TAG)?;
+    Some(path.split('\n').map(String::from).collect())
+}
+
 fn group_page(browser: &Browser, group: &Group) -> adw::NavigationPage {
     let name = group.path.last().map(String::as_str).unwrap_or_default();
     let title = plain_label(name);
+    let header = adw::HeaderBar::new();
+    header.set_title_widget(Some(&adw::WindowTitle::new(&title, &group.path.join("."))));
+    let layout = adw::ToolbarView::new();
+    layout.add_top_bar(&header);
+    layout.set_content(Some(&group_contents(browser, group)));
+    let page = adw::NavigationPage::new(&layout, &title);
+    page.set_tag(Some(&format!("{GROUP_PAGE_TAG}{}", group.path.join("\n"))));
+    page
+}
+
+fn group_contents(browser: &Browser, group: &Group) -> adw::PreferencesPage {
     let page = adw::PreferencesPage::new();
+
+    let set_here = set_options_within(browser, group);
+    if !set_here.is_empty() {
+        let in_configuration = adw::PreferencesGroup::new();
+        in_configuration.set_title("In your configuration");
+        for option in set_here {
+            let subtitle = breadcrumb(&option.path[group.path.len()..option.path.len() - 1]);
+            in_configuration.add(&option_row(browser, option, &subtitle));
+        }
+        page.add(&in_configuration);
+    }
 
     if let Some(option) = &group.option {
         let own_option = adw::PreferencesGroup::new();
-        own_option.add(&option_row(option, &first_sentence(&option.description)));
+        own_option.add(&option_row(
+            browser,
+            option,
+            &first_sentence(&option.description),
+        ));
         page.add(&own_option);
     }
 
@@ -60,7 +113,11 @@ fn group_page(browser: &Browser, group: &Group) -> adw::NavigationPage {
             let browser = browser.clone();
             move |path| {
                 let option = browser.root.find(path)?.option.as_ref()?;
-                Some(option_row(option, &first_sentence(&option.description)))
+                Some(option_row(
+                    &browser,
+                    option,
+                    &first_sentence(&option.description),
+                ))
             }
         });
         page.add(&options);
@@ -75,13 +132,23 @@ fn group_page(browser: &Browser, group: &Group) -> adw::NavigationPage {
         });
         page.add(&subgroups);
     }
+    page
+}
 
-    let header = adw::HeaderBar::new();
-    header.set_title_widget(Some(&adw::WindowTitle::new(&title, &group.path.join("."))));
-    let layout = adw::ToolbarView::new();
-    layout.add_top_bar(&header);
-    layout.set_content(Some(&page));
-    adw::NavigationPage::new(&layout, &title)
+/// The options in a group and its subgroups that the configuration sets, in path order.
+fn set_options_within<'a>(browser: &Browser, group: &'a Group) -> Vec<&'a OptionInfo> {
+    let mut paths: Vec<Vec<String>> = browser
+        .values
+        .borrow()
+        .keys()
+        .filter(|path| path.starts_with(&group.path))
+        .cloned()
+        .collect();
+    paths.sort();
+    paths
+        .iter()
+        .filter_map(|path| group.find(&path[group.path.len()..])?.option.as_ref())
+        .collect()
 }
 
 fn paths_in_label_order<'a>(paths: impl Iterator<Item = &'a Vec<String>>) -> Vec<Vec<String>> {
@@ -174,7 +241,11 @@ fn search_results(browser: &Browser, query: &str) -> gtk::Widget {
         .iter()
         .filter_map(|group| group.option.as_ref())
     {
-        options.add(&option_row(option, &parent_breadcrumb(&option.path)));
+        options.add(&option_row(
+            browser,
+            option,
+            &parent_breadcrumb(&option.path),
+        ));
     }
     if !results.options.is_empty() {
         page.add(&options);
@@ -194,20 +265,30 @@ fn parent_breadcrumb(path: &[String]) -> String {
     breadcrumb(&path[..path.len().saturating_sub(1)])
 }
 
-/// A row for one option: its label, a line of explanation, and its default.
-/// Pressing it opens the option's details.
-fn option_row(option: &OptionInfo, subtitle: &str) -> adw::ActionRow {
+/// A row for one option: its label, a line of explanation, and the value the
+/// configuration gives it, else its default, dimmed. Pressing it opens the
+/// option's details.
+fn option_row(browser: &Browser, option: &OptionInfo, subtitle: &str) -> adw::ActionRow {
     let name = option.path.last().map(String::as_str).unwrap_or_default();
     let row = plain_text_row(&plain_label(name), subtitle);
-    if let Some(default) = &option.default {
-        row.add_suffix(&value_label(&first_line(default)));
+    let set_value = browser.values.borrow().get(&option.path).cloned();
+    match (&set_value, &option.default) {
+        (Some(set_value), _) => row.add_suffix(&set_value_label(set_value)),
+        (None, Some(default)) => row.add_suffix(&value_label(&first_line(default))),
+        (None, None) => {}
     }
     row.set_activatable(true);
     row.connect_activated({
         let option = option.clone();
-        move |row| details::present(&option, row)
+        move |row| details::present(&option, set_value.as_ref(), row)
     });
     row
+}
+
+fn set_value_label(set_value: &SetValue) -> gtk::Label {
+    let label = value_label(&set_value.shown());
+    label.remove_css_class("dim-label");
+    label
 }
 
 /// A row that opens the page of a group.

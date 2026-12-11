@@ -1,5 +1,6 @@
 //! The main window: a sidebar of top-level groups beside the pages.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -7,6 +8,7 @@ use adw::prelude::*;
 use crate::label::{by_label, plain_label};
 use crate::options::Group;
 use crate::pages::{self, Browser};
+use crate::{configuration, values};
 
 const WINDOW_TITLE: &str = "Configuration";
 const DEFAULT_WIDTH: i32 = 1080;
@@ -27,19 +29,74 @@ pub fn present(application: &adw::Application, options: Result<Group, String>) {
 fn browser_layout(root: Rc<Group>) -> gtk::Widget {
     let browser = Browser {
         root,
+        values: Rc::new(RefCell::new(values::cached().unwrap_or_default())),
         navigation: adw::NavigationView::new(),
         sidebar: adw::Sidebar::new(),
     };
+    let reading = adw::Spinner::new();
+    reading.set_tooltip_text(Some("Reading the configuration"));
     let split_view = adw::NavigationSplitView::new();
-    split_view.set_sidebar(Some(&sidebar_page(&browser)));
+    split_view.set_sidebar(Some(&sidebar_page(&browser, &reading)));
     split_view.set_content(Some(&adw::NavigationPage::new(
         &browser.navigation,
         WINDOW_TITLE,
     )));
-    split_view.upcast()
+    let notices = adw::ToastOverlay::new();
+    notices.set_child(Some(&split_view));
+    read_values(browser, reading, notices.clone());
+    notices.upcast()
 }
 
-fn sidebar_page(browser: &Browser) -> adw::NavigationPage {
+/// Shows values as soon as Nix has read them. Until then the rows show the
+/// values kept from the last run, or the defaults on a first run.
+fn read_values(browser: Browser, reading: adw::Spinner, notices: adw::ToastOverlay) {
+    let configuration = match configuration::find() {
+        Ok(configuration) => configuration,
+        Err(problem) => {
+            reading.set_visible(false);
+            return show_problem(&notices, problem);
+        }
+    };
+    gtk::glib::spawn_future_local(async move {
+        let result = gtk::gio::spawn_blocking(move || values::read(&configuration))
+            .await
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        reading.set_visible(false);
+        let json = match result {
+            Ok(json) => json,
+            Err(problem) => return show_problem(&notices, problem),
+        };
+        match values::parse(&json) {
+            Ok(values) => {
+                *browser.values.borrow_mut() = values;
+                pages::show_new_values(&browser);
+            }
+            Err(problem) => return show_problem(&notices, problem.to_string()),
+        }
+        if let Err(problem) = values::remember(&json) {
+            eprintln!("Could not keep the values for the next run: {problem}");
+        }
+    });
+}
+
+/// Stays until dismissed: without values the rows show only defaults.
+fn show_problem(notices: &adw::ToastOverlay, problem: String) {
+    let notice = adw::Toast::new("Could not read the configuration");
+    notice.set_timeout(0);
+    notice.set_button_label(Some("Details"));
+    notice.connect_button_clicked({
+        let notices = notices.clone();
+        move |_| {
+            let dialog =
+                adw::AlertDialog::new(Some("Could not read the configuration"), Some(&problem));
+            dialog.add_response("close", "Close");
+            dialog.present(Some(&notices));
+        }
+    });
+    notices.add_toast(notice);
+}
+
+fn sidebar_page(browser: &Browser, reading: &adw::Spinner) -> adw::NavigationPage {
     let search_button = gtk::Button::from_icon_name("system-search-symbolic");
     search_button.set_tooltip_text(Some("Search"));
     search_button.connect_clicked({
@@ -48,6 +105,7 @@ fn sidebar_page(browser: &Browser) -> adw::NavigationPage {
     });
     let header = adw::HeaderBar::new();
     header.pack_start(&search_button);
+    header.pack_end(reading);
 
     let layout = adw::ToolbarView::new();
     layout.add_top_bar(&header);

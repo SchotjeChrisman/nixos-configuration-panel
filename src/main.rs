@@ -1,8 +1,10 @@
+mod configuration;
 mod details;
 mod label;
 mod options;
 mod pages;
 mod search;
+mod values;
 mod window;
 
 use adw::prelude::*;
