@@ -21,12 +21,25 @@ in
 
     configuration = lib.mkOption {
       type = lib.types.str;
-      default = "/etc/nixos";
+      default = "/var/lib/nixos-configuration-panel";
       example = "/srv/nixos";
       description = ''
-        The folder of this system's configuration, which the panel evaluates to show current
-        values: a flake (built for this machine's host name) or a folder with `configuration.nix`.
-        As with nixos-rebuild, a `flake.nix` that is a symlink leads to the folder it points into.
+        The folder of the configuration the panel reads and changes: a flake (built for this
+        machine's host name) or a folder with `configuration.nix`. On its first start the panel
+        offers to copy the configuration this system was built from into it. The panel writes
+        its values to `nixos-configuration-panel/<host name>.json` and `.nix` in this folder,
+        and the configuration has to import that `.nix` file.
+      '';
+    };
+
+    owner = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "alice";
+      description = ''
+        The user who changes the configuration with the panel. When set, the folder named by
+        `configuration` is created for this user, readable by them alone; an existing folder
+        is given to them. Leave it unset to manage the folder yourself.
       '';
     };
   };
@@ -35,6 +48,13 @@ in
     environment.systemPackages = [ cfg.package ];
 
     environment.etc."nixos-configuration-panel/configuration".text = cfg.configuration;
+
+    systemd.tmpfiles.settings.nixos-configuration-panel = lib.mkIf (cfg.owner != null) {
+      ${cfg.configuration}.d = {
+        user = cfg.owner;
+        mode = "0700";
+      };
+    };
 
     # The panel browses the options of this very system. NixOS only builds the
     # list when its own documentation is on.
