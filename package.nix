@@ -42,6 +42,10 @@ rustPlatform.buildRustPackage {
 
   postInstall = ''
     install -Dm444 -t $out/share/applications data/*.desktop
+    install -Dm555 data/activate.sh $out/lib/nixos-configuration-panel/activate
+    policy=$out/share/polkit-1/actions/io.github.schotjechrisman.NixosConfigurationPanel.activate.policy
+    install -Dm444 data/activate.policy $policy
+    substituteInPlace $policy --replace-fail @helper@ $out/lib/nixos-configuration-panel/activate
   '';
 
   meta = {
