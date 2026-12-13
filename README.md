@@ -6,7 +6,8 @@ It is at an early stage. It lets you browse and search every option of your
 system: a plain label, what the option does, its type, its default and the file
 that declares it. Options your configuration sets show their value and the file
 that sets them. Switches, choices, numbers and text can be changed and saved
-into a file of the panel's own; applying them is still up to `nixos-rebuild`.
+into a file of the panel's own, then built, compared with the running system
+and made active. Earlier generations can be used again.
 
 ## Install
 
@@ -66,8 +67,29 @@ win over hand-written ones and lose to `lib.mkForce`. The panel never edits
 your own files: it asks you to add the import yourself and shows the line,
 `imports = [ ./nixos-configuration-panel/<host name>.nix ];`. In a git
 folder the panel marks its two files with `git add --intent-to-add`, or the
-flake would not see them. Saved changes take effect when you rebuild from the
-folder, for example `sudo nixos-rebuild switch --flake /var/lib/nixos-configuration-panel#<host name>`.
+flake would not see them.
+
+## Applying changes
+
+The Changes page lists what the panel has changed since it last applied a
+system. Build runs `nix build` as your own user, with a progress bar; nothing
+becomes active yet. The result shows which services would start, stop or
+restart, which packages change version, and whether a restart is needed (a new
+kernel or initrd). A failed build shows Nix's error and its log.
+
+Switch Now and Apply on Next Boot make exactly the system that was built
+active. That one step needs root: the panel starts a small helper of its own
+through `pkexec`, so the desktop asks for an administrator's password. The
+helper accepts only a built NixOS system in `/nix/store`, sets the system
+profile to it and runs its `switch-to-configuration`, as `nixos-rebuild` does.
+This needs `security.polkit.enable` (on in the usual desktops) and a running
+polkit authentication agent; without one, the panel shows the two commands to
+run in a terminal instead.
+
+The Generations page lists the system profile's generations, which one is
+running and which one the next boot starts. Opening an earlier one shows what
+going back would change, and the same helper makes it active again as a new
+generation.
 
 To try the panel without installing it, give it any `options.json`:
 
