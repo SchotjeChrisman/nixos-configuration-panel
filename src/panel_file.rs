@@ -89,7 +89,7 @@ impl PanelFile {
     }
 }
 
-fn parse(json: &str) -> Result<Entries, serde_json::Error> {
+pub fn parse(json: &str) -> Result<Entries, serde_json::Error> {
     let entries: Vec<Entry> = serde_json::from_str(json)?;
     Ok(entries
         .into_iter()
@@ -98,7 +98,7 @@ fn parse(json: &str) -> Result<Entries, serde_json::Error> {
 }
 
 /// Sorted by option, so a change shows as a small diff.
-fn values_text(entries: &Entries) -> String {
+pub fn values_text(entries: &Entries) -> String {
     let entries: Vec<Entry> = entries
         .iter()
         .map(|(option, value)| Entry {

@@ -1,7 +1,13 @@
+mod activate;
+mod applied;
+mod build;
 mod changes;
+mod changes_page;
 mod configuration;
 mod control;
 mod details;
+mod generations;
+mod generations_page;
 mod label;
 mod option_row;
 mod options;
@@ -10,6 +16,8 @@ mod panel;
 mod panel_file;
 mod search;
 mod setup;
+mod system_diff;
+mod system_view;
 mod values;
 mod window;
 

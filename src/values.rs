@@ -156,7 +156,7 @@ fn last_error(errors: &str) -> String {
         .to_string()
 }
 
-fn display(value: &Value) -> String {
+pub fn display(value: &Value) -> String {
     match value {
         Value::Bool(true) => "On".to_string(),
         Value::Bool(false) => "Off".to_string(),

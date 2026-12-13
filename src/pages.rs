@@ -38,6 +38,13 @@ pub fn show_top_level_group(browser: &Browser, path: &[String]) {
     }
 }
 
+/// Shows a page that keeps its state between visits, such as Changes.
+pub fn show_page(browser: &Browser, page: &adw::NavigationPage) {
+    if browser.navigation.visible_page().as_ref() != Some(page) {
+        browser.navigation.replace(std::slice::from_ref(page));
+    }
+}
+
 pub fn show_search(browser: &Browser) {
     let is_already_searching = browser
         .navigation

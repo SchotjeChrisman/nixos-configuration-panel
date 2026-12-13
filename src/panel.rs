@@ -7,7 +7,8 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 
-use crate::changes::Changes;
+use crate::applied::{self, Difference};
+use crate::changes::{Changes, Entries};
 use crate::configuration::{self, Configuration};
 use crate::options::Group;
 use crate::pages::{self, Browser};
@@ -30,8 +31,12 @@ pub struct Panel {
     pub banner: adw::Banner,
     pub notices: adw::ToastOverlay,
     pub reading: adw::Spinner,
+    /// The number of changes since the panel last applied a system, beside
+    /// Changes in the sidebar.
+    pub changes_count: gtk::Label,
     place: Option<(Configuration, PanelFile)>,
     is_imported: Cell<bool>,
+    applied: RefCell<Entries>,
 }
 
 impl Panel {
@@ -45,6 +50,10 @@ impl Panel {
                 (None, Default::default())
             }
         };
+        let applied = applied::load().unwrap_or_else(|problem| {
+            show_problem(&notices, "Could not read what was applied before", problem);
+            Entries::new()
+        });
         Rc::new_cyclic(|panel: &std::rc::Weak<Panel>| Panel {
             browser: Browser {
                 root,
@@ -65,8 +74,12 @@ impl Panel {
             banner: adw::Banner::builder().use_markup(false).build(),
             notices,
             reading: adw::Spinner::new(),
+            changes_count: gtk::Label::builder()
+                .css_classes(["dim-label", "numeric"])
+                .build(),
             place,
             is_imported: Cell::new(cached.is_imported),
+            applied: RefCell::new(applied),
         })
     }
 
@@ -129,6 +142,34 @@ impl Panel {
         self.banner.set_title(&title);
         self.banner.set_button_label(button);
         self.banner.set_revealed(!title.is_empty());
+        let count = self.differences().len();
+        self.changes_count.set_label(&count.to_string());
+        self.changes_count.set_visible(count > 0);
+    }
+
+    pub fn configuration(&self) -> Option<&Configuration> {
+        self.place
+            .as_ref()
+            .map(|(configuration, _)| configuration)
+            .filter(|configuration| setup::holds_configuration(&configuration.folder))
+    }
+
+    /// The panel's entries with the unsaved changes in them.
+    pub fn entries(&self) -> Entries {
+        self.browser.changes.borrow().to_save()
+    }
+
+    pub fn differences(&self) -> Vec<Difference> {
+        applied::differences(&self.applied.borrow(), &self.entries())
+    }
+
+    /// Called once a system built from `entries` is active or set for the next boot.
+    pub fn mark_applied(&self, entries: Entries) {
+        if let Err(problem) = applied::remember(&entries) {
+            show_problem(&self.notices, "Could not keep what was applied", problem);
+        }
+        *self.applied.borrow_mut() = entries;
+        self.show_state();
     }
 
     fn act_on_banner(self: &Rc<Panel>) {
@@ -197,7 +238,7 @@ impl Panel {
         }
         self.browser.changes.borrow_mut().mark_saved(entries);
         self.notices.add_toast(adw::Toast::new(
-            "Saved. Rebuild the system to use the changes.",
+            "Saved. Build them on the Changes page to use them.",
         ));
         self.show_state();
         self.read_values();

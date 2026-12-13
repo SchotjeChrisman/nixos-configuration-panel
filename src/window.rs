@@ -4,9 +4,11 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 
+use crate::changes_page::ChangesPage;
+use crate::generations_page::GenerationsPage;
 use crate::label::{by_label, plain_label};
 use crate::options::Group;
-use crate::pages::{self, Browser};
+use crate::pages;
 use crate::panel::Panel;
 
 const WINDOW_TITLE: &str = "Configuration";
@@ -36,7 +38,7 @@ fn browser_layout(panel: &Rc<Panel>) -> gtk::Widget {
         .set_tooltip_text(Some("Reading the configuration"));
     keep_banner_under_header(&panel.banner, &browser.navigation);
     let split_view = adw::NavigationSplitView::new();
-    split_view.set_sidebar(Some(&sidebar_page(browser, &panel.reading)));
+    split_view.set_sidebar(Some(&sidebar_page(panel)));
     split_view.set_content(Some(&adw::NavigationPage::new(
         &browser.navigation,
         WINDOW_TITLE,
@@ -112,7 +114,8 @@ fn ask_before_closing_unsaved(window: &adw::ApplicationWindow, panel: &Rc<Panel>
     });
 }
 
-fn sidebar_page(browser: &Browser, reading: &adw::Spinner) -> adw::NavigationPage {
+fn sidebar_page(panel: &Rc<Panel>) -> adw::NavigationPage {
+    let browser = &panel.browser;
     let search_button = gtk::Button::from_icon_name("system-search-symbolic");
     search_button.set_tooltip_text(Some("Search"));
     search_button.connect_clicked({
@@ -121,16 +124,31 @@ fn sidebar_page(browser: &Browser, reading: &adw::Spinner) -> adw::NavigationPag
     });
     let header = adw::HeaderBar::new();
     header.pack_start(&search_button);
-    header.pack_end(reading);
+    header.pack_end(&panel.reading);
 
     let layout = adw::ToolbarView::new();
     layout.add_top_bar(&header);
-    fill_group_list(browser);
+    fill_sidebar(panel);
     layout.set_content(Some(&browser.sidebar));
     adw::NavigationPage::new(&layout, WINDOW_TITLE)
 }
 
-fn fill_group_list(browser: &Browser) {
+/// The Changes and Generations pages first, then one item per top-level group.
+fn fill_sidebar(panel: &Rc<Panel>) {
+    let browser = &panel.browser;
+    let changes = ChangesPage::new(panel);
+    let generations = GenerationsPage::new(panel);
+    let system = adw::SidebarSection::new();
+    let changes_item = adw::SidebarItem::new("Changes");
+    changes_item.set_icon_name(Some("document-edit-symbolic"));
+    changes_item.set_suffix(Some(&panel.changes_count));
+    let generations_item = adw::SidebarItem::new("Generations");
+    generations_item.set_icon_name(Some("document-open-recent-symbolic"));
+    system.append(changes_item);
+    system.append(generations_item);
+    let items_before_groups = system.items().n_items();
+    browser.sidebar.append(system);
+
     let mut top_level: Vec<Vec<String>> = browser
         .root
         .children
@@ -140,6 +158,7 @@ fn fill_group_list(browser: &Browser) {
     top_level.sort_by(|left, right| by_label(&left[0], &right[0]));
 
     let section = adw::SidebarSection::new();
+    section.set_title(Some("Options"));
     for path in &top_level {
         let name = &path[0];
         let item = adw::SidebarItem::new(&plain_label(name));
@@ -149,11 +168,25 @@ fn fill_group_list(browser: &Browser) {
     browser.sidebar.append(section);
 
     if let Some(first) = top_level.first() {
+        browser.sidebar.set_selected(items_before_groups);
         pages::show_top_level_group(browser, first);
     }
     browser.sidebar.connect_activated({
         let browser = browser.clone();
-        move |_, index| pages::show_top_level_group(&browser, &top_level[index as usize])
+        move |_, index| match index {
+            0 => {
+                changes.show();
+                pages::show_page(&browser, &changes.page);
+            }
+            1 => {
+                generations.show();
+                pages::show_page(&browser, &generations.page);
+            }
+            _ => pages::show_top_level_group(
+                &browser,
+                &top_level[(index - items_before_groups) as usize],
+            ),
+        }
     });
 }
 
