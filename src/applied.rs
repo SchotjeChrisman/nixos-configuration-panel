@@ -1,16 +1,17 @@
-//! The panel's entries as they were when the panel last made a system active,
-//! so the Changes page can list what has changed since.
+//! The panel's entries in the system the next boot starts: the panel's loader
+//! puts them in the system it builds, so every generation carries its own and
+//! going back to one brings its entries back with it.
 
 use std::io::ErrorKind;
-use std::path::PathBuf;
 
 use serde_json::Value;
 
 use crate::changes::{Entries, OptionPath};
 use crate::panel_file;
 
-const FOLDER: &str = "nixos-configuration-panel";
-const FILE: &str = "applied.json";
+/// Where the loader puts them, through `environment.etc`.
+const APPLIED_VALUES: &str =
+    "/nix/var/nix/profiles/system/etc/nixos-configuration-panel/values.json";
 
 #[derive(Debug, PartialEq)]
 pub struct Difference {
@@ -20,31 +21,15 @@ pub struct Difference {
     pub after: Option<Value>,
 }
 
-/// Before the panel has applied anything, every entry counts as a change.
-pub fn load() -> Result<Entries, String> {
-    let file = file();
-    match std::fs::read_to_string(&file) {
-        Ok(json) => {
-            panel_file::parse(&json).map_err(|error| format!("{}: {error}", file.display()))
-        }
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Entries::new()),
-        Err(error) => Err(format!("{}: {error}", file.display())),
+/// `None` for a system the panel's loader did not build: what the panel set in it is unknown.
+pub fn load() -> Result<Option<Entries>, String> {
+    match std::fs::read_to_string(APPLIED_VALUES) {
+        Ok(json) => panel_file::parse(&json)
+            .map(Some)
+            .map_err(|error| format!("{APPLIED_VALUES}: {error}")),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("{APPLIED_VALUES}: {error}")),
     }
-}
-
-pub fn remember(entries: &Entries) -> Result<(), String> {
-    let file = file();
-    let write = || -> std::io::Result<()> {
-        if let Some(folder) = file.parent() {
-            std::fs::create_dir_all(folder)?;
-        }
-        std::fs::write(&file, panel_file::values_text(entries))
-    };
-    write().map_err(|error| format!("{}: {error}", file.display()))
-}
-
-fn file() -> PathBuf {
-    gtk::glib::user_data_dir().join(FOLDER).join(FILE)
 }
 
 /// In option order.

@@ -12,7 +12,6 @@ use gtk::gio;
 use crate::activate::Action;
 use crate::applied::Difference;
 use crate::build::{self, Progress};
-use crate::changes::Entries;
 use crate::label::{breadcrumb, plain_label};
 use crate::option_row::{plain_text_row, value_label};
 use crate::panel::{Panel, show_problem};
@@ -30,12 +29,7 @@ const LOG_DIALOG_HEIGHT: i32 = 560;
 enum Stage {
     Ready,
     Building(gio::Subprocess),
-    /// `entries` are the panel's entries the system was built from.
-    Built {
-        system: PathBuf,
-        entries: Entries,
-        view: gtk::Widget,
-    },
+    Built { system: PathBuf, view: gtk::Widget },
     Failed,
     Applying,
 }
@@ -94,10 +88,46 @@ impl ChangesPage {
             let changes = self.clone();
             move |_| changes.build()
         });
+        let discard = gtk::Button::with_label("Discard Changes");
+        discard.add_css_class("destructive-action");
+        discard.set_visible(!differences.is_empty() && self.panel.knows_applied());
+        discard.connect_clicked({
+            let changes = self.clone();
+            let count = differences.len();
+            move |_| changes.confirm_discard(count)
+        });
         let actions = adw::PreferencesGroup::new();
-        actions.add(&button_row(&[&build]));
+        actions.add(&button_row(&[&discard, &build]));
         page.add(&actions);
         page.upcast()
+    }
+
+    fn confirm_discard(self: &Rc<Self>, count: usize) {
+        let heading = if count == 1 {
+            "Discard 1 change?".to_string()
+        } else {
+            format!("Discard {count} changes?")
+        };
+        let dialog = adw::AlertDialog::new(
+            Some(&heading),
+            Some(
+                "The panel's options go back to the values of the system applied last. \
+                 Edits to your own files are kept.",
+            ),
+        );
+        dialog.add_response("cancel", "Cancel");
+        dialog.add_response("discard", "Discard");
+        dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("cancel"));
+        dialog.connect_response(Some("discard"), {
+            let changes = self.clone();
+            move |_, _| {
+                if changes.panel.return_to_applied() {
+                    changes.show();
+                }
+            }
+        });
+        dialog.present(Some(&self.panel.notices));
     }
 
     fn build(self: &Rc<Self>) {
@@ -125,7 +155,6 @@ impl ChangesPage {
                 return show_problem(&self.panel.notices, "Could not build", error.to_string());
             }
         };
-        let entries = self.panel.entries();
         let view = BuildingView::new({
             let changes = self.clone();
             let process = process.clone();
@@ -162,7 +191,7 @@ impl ChangesPage {
                 return changes.show_failure(progress);
             }
             match std::fs::canonicalize(&out_link) {
-                Ok(system) => changes.show_result(system, entries).await,
+                Ok(system) => changes.show_result(system).await,
                 Err(error) => {
                     show_problem(
                         &changes.panel.notices,
@@ -175,18 +204,14 @@ impl ChangesPage {
         });
     }
 
-    async fn show_result(self: &Rc<Self>, system: PathBuf, entries: Entries) {
+    async fn show_result(self: &Rc<Self>, system: PathBuf) {
         let compared = system.clone();
         let diff = gio::spawn_blocking(move || system_diff::compare(&compared))
             .await
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
         let view = self.result_view(&system, &diff);
         self.layout.set_content(Some(&view));
-        *self.stage.borrow_mut() = Stage::Built {
-            system,
-            entries,
-            view,
-        };
+        *self.stage.borrow_mut() = Stage::Built { system, view };
     }
 
     fn result_view(
@@ -237,12 +262,8 @@ impl ChangesPage {
     }
 
     fn apply(self: &Rc<Self>, action: Action) {
-        let (system, entries, view) = match &*self.stage.borrow() {
-            Stage::Built {
-                system,
-                entries,
-                view,
-            } => (system.clone(), entries.clone(), view.clone()),
+        let (system, view) = match &*self.stage.borrow() {
+            Stage::Built { system, view } => (system.clone(), view.clone()),
             _ => return,
         };
         let applying = adw::StatusPage::builder()
@@ -256,7 +277,7 @@ impl ChangesPage {
         let done = {
             let changes = self.clone();
             move || {
-                changes.panel.mark_applied(entries);
+                changes.panel.read_applied();
                 changes.back_to_ready();
             }
         };

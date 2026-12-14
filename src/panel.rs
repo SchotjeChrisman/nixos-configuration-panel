@@ -36,7 +36,8 @@ pub struct Panel {
     pub changes_count: gtk::Label,
     place: Option<(Configuration, PanelFile)>,
     is_imported: Cell<bool>,
-    applied: RefCell<Entries>,
+    /// The panel's entries in the system the next boot starts, when it holds them.
+    applied: RefCell<Option<Entries>>,
 }
 
 impl Panel {
@@ -44,7 +45,12 @@ impl Panel {
         let cached = values::cached().unwrap_or_default();
         let notices = adw::ToastOverlay::new();
         let (place, saved) = match find_place() {
-            Ok((configuration, file, saved)) => (Some((configuration, file)), saved),
+            Ok((configuration, file, saved)) => {
+                if let Err(problem) = file.update_module() {
+                    show_problem(&notices, "Could not update the panel's module", problem);
+                }
+                (Some((configuration, file)), saved)
+            }
             Err(problem) => {
                 show_problem(&notices, "Could not find the configuration", problem);
                 (None, Default::default())
@@ -52,7 +58,7 @@ impl Panel {
         };
         let applied = applied::load().unwrap_or_else(|problem| {
             show_problem(&notices, "Could not read what was applied before", problem);
-            Entries::new()
+            None
         });
         Rc::new_cyclic(|panel: &std::rc::Weak<Panel>| Panel {
             browser: Browser {
@@ -160,16 +166,43 @@ impl Panel {
     }
 
     pub fn differences(&self) -> Vec<Difference> {
-        applied::differences(&self.applied.borrow(), &self.entries())
+        let applied = self.applied.borrow().clone().unwrap_or_default();
+        applied::differences(&applied, &self.entries())
     }
 
-    /// Called once a system built from `entries` is active or set for the next boot.
-    pub fn mark_applied(&self, entries: Entries) {
-        if let Err(problem) = applied::remember(&entries) {
-            show_problem(&self.notices, "Could not keep what was applied", problem);
+    /// Called once another system is active or set for the next boot.
+    pub fn read_applied(&self) {
+        match applied::load() {
+            Ok(applied) => *self.applied.borrow_mut() = applied,
+            Err(problem) => show_problem(&self.notices, "Could not read what was applied", problem),
         }
-        *self.applied.borrow_mut() = entries;
         self.show_state();
+    }
+
+    /// Whether the system the next boot starts says what the panel set in it,
+    /// which Discard needs.
+    pub fn knows_applied(&self) -> bool {
+        self.applied.borrow().is_some()
+    }
+
+    /// Puts the panel's entries back as they are in the system applied last.
+    /// Returns whether they were saved.
+    pub fn return_to_applied(self: &Rc<Panel>) -> bool {
+        let Some((_, file)) = &self.place else {
+            return false;
+        };
+        let Some(applied) = self.applied.borrow().clone() else {
+            return false;
+        };
+        if let Err(error) = file.save(&applied) {
+            show_problem(&self.notices, "Could not discard the changes", error);
+            return false;
+        }
+        *self.browser.changes.borrow_mut() = Changes::new(applied);
+        pages::show_new_values(&self.browser);
+        self.show_state();
+        self.read_values();
+        true
     }
 
     fn act_on_banner(self: &Rc<Panel>) {

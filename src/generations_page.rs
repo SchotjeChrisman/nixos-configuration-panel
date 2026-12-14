@@ -79,7 +79,8 @@ impl GenerationsPage {
                 );
             }
         }
-        if generation.is_running {
+        // Running and starting at the next boot: there is nothing to make of it.
+        if generation.is_running && generation.is_default {
             return row;
         }
         row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
@@ -126,8 +127,9 @@ impl GenerationsPage {
             let boot = gtk::Button::with_label("Use on Next Boot");
             let switch = gtk::Button::with_label("Switch to This Generation");
             switch.add_css_class("suggested-action");
-            // It already is the one the next boot starts.
+            // It already is the one the next boot starts, or the one running.
             boot.set_visible(!generation.is_default);
+            switch.set_visible(!generation.is_running);
             for (button, action) in [(&boot, Action::Boot), (&switch, Action::Switch)] {
                 button.connect_clicked({
                     let generations = generations.clone();
@@ -147,6 +149,7 @@ impl GenerationsPage {
             let generations = self.clone();
             move || {
                 generations.panel.browser.navigation.pop();
+                generations.panel.read_applied();
                 generations.show();
             }
         };

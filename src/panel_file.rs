@@ -65,6 +65,21 @@ impl PanelFile {
         parse(&json).map_err(|error| format!("{}: {error}", file.display()))
     }
 
+    /// Brings a loader written by an older panel up to date, so a build without
+    /// unsaved changes still gets what this panel's loader does. A missing one
+    /// is left for `save` to create.
+    pub fn update_module(&self) -> Result<(), String> {
+        let path = self.configuration.join(self.module());
+        let current = module_text(&self.host);
+        let problem = |error: std::io::Error| format!("{}: {error}", path.display());
+        match std::fs::read_to_string(&path) {
+            Ok(text) if text != current => write_whole(&path, &current).map_err(problem),
+            Ok(_) => Ok(()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(problem(error)),
+        }
+    }
+
     /// Writes both files whole. Files the panel creates are made known to git,
     /// as a flake in a git folder cannot see files git does not know.
     pub fn save(&self, entries: &Entries) -> Result<(), String> {
@@ -125,6 +140,8 @@ fn module_text(host: &str) -> String {
     map (entry: lib.setAttrByPath entry.option (lib.mkOverride {PRIORITY} entry.value)) (
       lib.importJSON ./{host}.json
     )
+    # The panel compares its entries with those of the system it applied last.
+    ++ [ {{ environment.etc."nixos-configuration-panel/values.json".source = ./{host}.json; }} ]
   );
 }}
 "#
@@ -221,6 +238,26 @@ mod tests {
         file.save(&entries).unwrap();
         assert_eq!(file.load().unwrap(), entries);
         assert!(folder.join("nixos-configuration-panel/test.nix").exists());
+
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn brings_an_older_module_up_to_date_and_creates_none() {
+        let folder = std::env::temp_dir().join(format!("panel-module-test-{}", std::process::id()));
+        let module = folder.join("nixos-configuration-panel/test.nix");
+        let file = PanelFile::new(&folder, "test").unwrap();
+
+        file.update_module().unwrap();
+        assert!(!module.exists());
+
+        std::fs::create_dir_all(module.parent().unwrap()).unwrap();
+        std::fs::write(&module, "# an older loader\n").unwrap();
+        file.update_module().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&module).unwrap(),
+            module_text("test")
+        );
 
         std::fs::remove_dir_all(&folder).unwrap();
     }
