@@ -4,10 +4,11 @@
 use adw::prelude::*;
 use serde_json::Value;
 
-use crate::changes::PanelValue;
+use crate::changes::{PanelValue, Setting};
 use crate::control::{Control, literal_value};
 use crate::details;
 use crate::label::plain_label;
+use crate::list_page::list_row;
 use crate::options::OptionInfo;
 use crate::pages::Browser;
 use crate::values::SetValue;
@@ -18,6 +19,9 @@ const TEXT_FIELD_WIDTH_IN_CHARACTERS: i32 = 20;
 const SPACE_BETWEEN_SUFFIXES: i32 = 6;
 
 pub fn option_row(browser: &Browser, option: &OptionInfo, subtitle: &str) -> adw::ActionRow {
+    if Control::for_list(&option.type_name).is_some() {
+        return list_row(browser, option, subtitle);
+    }
     let name = option.path.last().map(String::as_str).unwrap_or_default();
     let row = plain_text_row(&plain_label(name), subtitle);
     let suffix = gtk::Box::new(gtk::Orientation::Horizontal, SPACE_BETWEEN_SUFFIXES);
@@ -41,7 +45,11 @@ fn show_value(browser: &Browser, option: &OptionInfo, suffix: &gtk::Box) {
     let set_value = browser.values.borrow().get(&option.path).cloned();
     let undo = undo_button(browser, option, suffix);
     let current = match browser.changes.borrow().panel_value(&option.path) {
-        PanelValue::Saved(value) | PanelValue::Unsaved(value) => Some(value.clone()),
+        PanelValue::Saved(Setting::Value { value })
+        | PanelValue::Unsaved(Setting::Value { value }) => Some(value.clone()),
+        // Only list options get additions, and they have rows of their own.
+        PanelValue::Saved(Setting::Additions { .. })
+        | PanelValue::Unsaved(Setting::Additions { .. }) => None,
         PanelValue::Removing => {
             suffix.append(&value_label("Removed on save"));
             undo.set_tooltip_text(Some("Keep the panel's value"));
@@ -82,15 +90,19 @@ fn editable_control(
     option: &OptionInfo,
     set_value: Option<&SetValue>,
 ) -> Option<Control> {
-    let is_forced = set_value.is_some_and(SetValue::is_forced);
-    if !browser.can_edit.get() || option.is_read_only || is_forced || names_a_template(option) {
+    if !can_be_set(browser, option, set_value) {
         return None;
     }
     Control::for_type(&option.type_name)
 }
 
+fn can_be_set(browser: &Browser, option: &OptionInfo, set_value: Option<&SetValue>) -> bool {
+    let is_forced = set_value.is_some_and(SetValue::is_forced);
+    browser.can_edit.get() && !option.is_read_only && !is_forced && !names_a_template(option)
+}
+
 /// `users.users.<name>.shell` stands for every user; writing it would set a user named `<name>`.
-fn names_a_template(option: &OptionInfo) -> bool {
+pub fn names_a_template(option: &OptionInfo) -> bool {
     option
         .path
         .iter()
@@ -131,7 +143,7 @@ fn control_widget(
         let path = option.path.clone();
         let undo = undo.clone();
         move |value: Value| {
-            browser.changes.borrow_mut().set(&path, value);
+            browser.changes.borrow_mut().set(&path, value.into());
             undo.set_visible(true);
             (browser.on_change)();
         }

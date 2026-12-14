@@ -6,12 +6,10 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::changes::{Entries, OptionPath, Setting};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
-use crate::changes::{Entries, OptionPath};
-
-const FOLDER: &str = "nixos-configuration-panel";
+pub const FOLDER: &str = "nixos-configuration-panel";
 /// Between a plain definition (100) and a forced one (50): the panel's values
 /// win over hand-written ones and lose to forced ones.
 pub const PRIORITY: i64 = 75;
@@ -24,7 +22,8 @@ pub struct PanelFile {
 #[derive(Serialize, Deserialize)]
 struct Entry {
     option: OptionPath,
-    value: Value,
+    #[serde(flatten)]
+    setting: Setting,
 }
 
 impl PanelFile {
@@ -108,7 +107,7 @@ pub fn parse(json: &str) -> Result<Entries, serde_json::Error> {
     let entries: Vec<Entry> = serde_json::from_str(json)?;
     Ok(entries
         .into_iter()
-        .map(|entry| (entry.option, entry.value))
+        .map(|entry| (entry.option, entry.setting))
         .collect())
 }
 
@@ -116,9 +115,9 @@ pub fn parse(json: &str) -> Result<Entries, serde_json::Error> {
 pub fn values_text(entries: &Entries) -> String {
     let entries: Vec<Entry> = entries
         .iter()
-        .map(|(option, value)| Entry {
+        .map(|(option, setting)| Entry {
             option: option.clone(),
-            value: value.clone(),
+            setting: setting.clone(),
         })
         .collect();
     let json = serde_json::to_string_pretty(&entries).expect("JSON values always serialise");
@@ -137,9 +136,15 @@ fn module_text(host: &str) -> String {
     description = "Tells the panel that the configuration imports this file.";
   }};
   config = lib.mkMerge (
-    map (entry: lib.setAttrByPath entry.option (lib.mkOverride {PRIORITY} entry.value)) (
-      lib.importJSON ./{host}.json
-    )
+    map (
+      entry:
+      lib.setAttrByPath entry.option (
+        if entry ? add then
+          lib.mkOverride entry.priority entry.add
+        else
+          lib.mkOverride {PRIORITY} entry.value
+      )
+    ) (lib.importJSON ./{host}.json)
     # The panel compares its entries with those of the system it applied last.
     ++ [ {{ environment.etc."nixos-configuration-panel/values.json".source = ./{host}.json; }} ]
   );
@@ -199,11 +204,18 @@ mod tests {
     #[test]
     fn values_read_back_as_written() {
         let entries = Entries::from([
-            (path("time.timeZone"), json!("Europe/Amsterdam")),
-            (path("services.openssh.enable"), json!(true)),
+            (path("time.timeZone"), json!("Europe/Amsterdam").into()),
+            (path("services.openssh.enable"), json!(true).into()),
             (
                 path("services.openssh.settings.PermitRootLogin"),
-                json!("say \"no\" ${x}"),
+                json!("say \"no\" ${x}").into(),
+            ),
+            (
+                path("networking.firewall.allowedTCPPorts"),
+                Setting::Additions {
+                    add: vec![json!(22), json!(8080)],
+                    priority: 100,
+                },
             ),
         ]);
 
@@ -232,7 +244,7 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("panel-file-test-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let file = PanelFile::new(&folder, "test").unwrap();
-        let entries = Entries::from([(path("networking.hostName"), json!("test"))]);
+        let entries = Entries::from([(path("networking.hostName"), json!("test").into())]);
 
         assert_eq!(file.load().unwrap(), Entries::new());
         file.save(&entries).unwrap();

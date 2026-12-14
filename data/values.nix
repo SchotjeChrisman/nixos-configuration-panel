@@ -52,6 +52,8 @@ let
 
   isOwnFile = file: lib.hasPrefix "${root}/" (toString file);
   ownFiles = option: builtins.filter isOwnFile option.files;
+  shownFile =
+    file: if isOwnFile file then lib.removePrefix "${root}/" (toString file) else toString file;
 
   # Asking an option for its files forces its default, and the defaults of options for services
   # that are not enabled often abort. Only options whose every name part occurs as a word in the
@@ -108,18 +110,36 @@ let
       map plain value
     else
       value;
+  # A list's definitions each keep their file, so the panel can show which entry comes from where.
+  # Only those at the winning priority are kept by the module system.
+  definitions =
+    option:
+    if builtins.elem option.type.name [
+      "listOf"
+      "unique"
+    ] then
+      map (definition: {
+        file = shownFile definition.file;
+        value = plain definition.value;
+      }) option.definitionsWithLocations
+    else
+      [ ];
   read =
     option:
     let
-      value = plain option.value;
+      found = {
+        value = plain option.value;
+        definitions = definitions option;
+      };
       result = builtins.addErrorContext "while reading option ${lib.showOption option.loc} for the panel" (
-        builtins.tryEval (builtins.deepSeq value value)
+        builtins.tryEval (builtins.deepSeq found found)
       );
     in
     {
       inherit (option) loc;
       priority = option.highestPrio;
-      value = if result.success then result.value else null;
+      value = if result.success then result.value.value else null;
+      definitions = if result.success then result.value.definitions else [ ];
       failed = !result.success;
       files = map (file: lib.removePrefix "${root}/" (toString file)) (ownFiles option);
     };

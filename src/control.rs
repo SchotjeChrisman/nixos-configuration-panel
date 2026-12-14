@@ -40,8 +40,21 @@ impl Control {
             "signed integer" => Some(number(-LARGEST_EXACT_NUMBER, LARGEST_EXACT_NUMBER)),
             "unsigned integer, meaning >=0" => Some(number(0, LARGEST_EXACT_NUMBER)),
             "positive integer, meaning >0" => Some(number(1, LARGEST_EXACT_NUMBER)),
+            // Nix checks the pattern when it builds; the panel has no pattern engine.
+            _ if type_name.starts_with("string matching the pattern ") => Some(text(true)),
             _ => choice(type_name).or_else(|| integer_range(type_name)),
         }
+    }
+
+    /// The control for one entry of a list option (`list of string`,
+    /// `list of (one of "a", "b")`).
+    pub fn for_list(type_name: &str) -> Option<Control> {
+        let element = type_name.strip_prefix("list of ")?;
+        let element = element
+            .strip_prefix('(')
+            .and_then(|inner| inner.strip_suffix(')'))
+            .unwrap_or(element);
+        Control::for_type(element)
     }
 
     fn allowing_null(self) -> Control {
@@ -107,8 +120,9 @@ fn integer_range(type_name: &str) -> Option<Control> {
         .strip_prefix("integer between ")
         .or_else(|| {
             let (start, bounds) = type_name.split_once("; between ")?;
-            let is_sized_integer =
-                start.ends_with(" bit unsigned integer") || start.ends_with(" bit signed integer");
+            let (size, kind) = start.split_once(' ')?;
+            let is_sized_integer = size.parse::<u8>().is_ok()
+                && matches!(kind, "bit unsigned integer" | "bit signed integer");
             Some(bounds).filter(|_| is_sized_integer)
         })?
         .strip_suffix(" (both inclusive)")?;
@@ -129,6 +143,38 @@ pub fn literal_value(text: &str) -> Option<Value> {
     }
     let quoted = text.strip_prefix('"')?.strip_suffix('"')?;
     unescape(quoted).map(Value::String)
+}
+
+/// The entries of a list default written as plain literals (`[ 22 "text" ]`).
+/// Anything computed is `None`.
+pub fn literal_list(text: &str) -> Option<Vec<Value>> {
+    let inside = text.trim().strip_prefix('[')?.strip_suffix(']')?;
+    let mut entries = Vec::new();
+    let mut rest = inside.trim_start();
+    while !rest.is_empty() {
+        let length = if rest.starts_with('"') {
+            quoted_length(rest)?
+        } else {
+            rest.find(char::is_whitespace).unwrap_or(rest.len())
+        };
+        entries.push(literal_value(&rest[..length])?);
+        rest = rest[length..].trim_start();
+    }
+    Some(entries)
+}
+
+/// The length of the string literal `text` starts with, quotes included.
+fn quoted_length(text: &str) -> Option<usize> {
+    let mut is_escaped = false;
+    for (position, character) in text.char_indices().skip(1) {
+        match character {
+            _ if is_escaped => is_escaped = false,
+            '\\' => is_escaped = true,
+            '"' => return Some(position + 1),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Undoes the escapes `lib.generators.toPretty` writes into a one-line string.
@@ -228,6 +274,43 @@ mod tests {
         let choice = Control::for_type(r#"one of "yes", "no""#).unwrap();
         assert!(choice.accepts(&json!("no")));
         assert!(!choice.accepts(&json!("maybe")));
+    }
+
+    #[test]
+    fn picks_the_control_of_a_list_entry() {
+        assert_eq!(Control::for_list("list of string"), Some(text(true)));
+        assert_eq!(
+            Control::for_list(
+                "list of 16 bit unsigned integer; between 0 and 65535 (both inclusive)"
+            ),
+            Some(number(0, 65535))
+        );
+        assert_eq!(
+            Control::for_list("list of string matching the pattern [a-z]+[.](service|socket)"),
+            Some(text(true))
+        );
+        assert_eq!(Control::for_list("list of (submodule)"), None);
+        assert_eq!(
+            Control::for_list(
+                "list of attribute set of 16 bit unsigned integer; between 0 and 65535 (both inclusive)"
+            ),
+            None
+        );
+        assert_eq!(Control::for_list("list of package"), None);
+        assert_eq!(Control::for_list("string"), None);
+    }
+
+    #[test]
+    fn reads_lists_of_plain_literals_only() {
+        assert_eq!(literal_list("[ ]"), Some(vec![]));
+        assert_eq!(literal_list("[\n  22\n]"), Some(vec![json!(22)]));
+        assert_eq!(
+            literal_list(r#"[ "a b" "say \"x\"" 3 ]"#),
+            Some(vec![json!("a b"), json!("say \"x\""), json!(3)])
+        );
+        assert_eq!(literal_list("[ pkgs.vim ]"), None);
+        assert_eq!(literal_list(r#"[ "unclosed ]"#), None);
+        assert_eq!(literal_list("22"), None);
     }
 
     #[test]

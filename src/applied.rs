@@ -4,9 +4,7 @@
 
 use std::io::ErrorKind;
 
-use serde_json::Value;
-
-use crate::changes::{Entries, OptionPath};
+use crate::changes::{Entries, OptionPath, Setting};
 use crate::panel_file;
 
 /// Where the loader puts them, through `environment.etc`.
@@ -17,8 +15,8 @@ const APPLIED_VALUES: &str =
 pub struct Difference {
     pub option: OptionPath,
     /// `None`: the panel did not set it.
-    pub before: Option<Value>,
-    pub after: Option<Value>,
+    pub before: Option<Setting>,
+    pub after: Option<Setting>,
 }
 
 /// `None` for a system the panel's loader did not build: what the panel set in it is unknown.
@@ -60,14 +58,14 @@ mod tests {
     #[test]
     fn lists_set_changed_and_removed_entries() {
         let applied = Entries::from([
-            (path("services.openssh.enable"), json!(true)),
-            (path("time.timeZone"), json!("UTC")),
-            (path("networking.firewall.enable"), json!(true)),
+            (path("services.openssh.enable"), json!(true).into()),
+            (path("time.timeZone"), json!("UTC").into()),
+            (path("networking.firewall.enable"), json!(true).into()),
         ]);
         let now = Entries::from([
-            (path("services.openssh.enable"), json!(true)),
-            (path("time.timeZone"), json!("Europe/Amsterdam")),
-            (path("i18n.defaultLocale"), json!("nl_NL.UTF-8")),
+            (path("services.openssh.enable"), json!(true).into()),
+            (path("time.timeZone"), json!("Europe/Amsterdam").into()),
+            (path("i18n.defaultLocale"), json!("nl_NL.UTF-8").into()),
         ]);
 
         assert_eq!(
@@ -76,17 +74,17 @@ mod tests {
                 Difference {
                     option: path("i18n.defaultLocale"),
                     before: None,
-                    after: Some(json!("nl_NL.UTF-8")),
+                    after: Some(json!("nl_NL.UTF-8").into()),
                 },
                 Difference {
                     option: path("networking.firewall.enable"),
-                    before: Some(json!(true)),
+                    before: Some(json!(true).into()),
                     after: None,
                 },
                 Difference {
                     option: path("time.timeZone"),
-                    before: Some(json!("UTC")),
-                    after: Some(json!("Europe/Amsterdam")),
+                    before: Some(json!("UTC").into()),
+                    after: Some(json!("Europe/Amsterdam").into()),
                 },
             ]
         );

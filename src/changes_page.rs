@@ -12,6 +12,7 @@ use gtk::gio;
 use crate::activate::Action;
 use crate::applied::Difference;
 use crate::build::{self, Progress};
+use crate::changes::Setting;
 use crate::label::{breadcrumb, plain_label};
 use crate::option_row::{plain_text_row, value_label};
 use crate::panel::{Panel, show_problem};
@@ -381,10 +382,13 @@ fn difference_row(difference: &Difference) -> adw::ActionRow {
     let path = &difference.option;
     let name = path.last().map(String::as_str).unwrap_or_default();
     let row = plain_text_row(&plain_label(name), &breadcrumb(&path[..path.len() - 1]));
-    let shown = |value: &Option<serde_json::Value>| {
-        value
-            .as_ref()
-            .map_or("Not set by the panel".to_string(), display)
+    let shown = |setting: &Option<Setting>| match setting {
+        None => "Not set by the panel".to_string(),
+        Some(Setting::Value { value }) => display(value),
+        Some(Setting::Additions { add, .. }) => {
+            let entries: Vec<String> = add.iter().map(display).collect();
+            format!("Adds {}", entries.join(", "))
+        }
     };
     let label = value_label(&format!(
         "{} → {}",

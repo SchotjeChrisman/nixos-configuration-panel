@@ -9,6 +9,8 @@ mod details;
 mod generations;
 mod generations_page;
 mod label;
+mod list_entries;
+mod list_page;
 mod option_row;
 mod options;
 mod pages;

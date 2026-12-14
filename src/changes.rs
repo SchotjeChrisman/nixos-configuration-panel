@@ -3,18 +3,37 @@
 
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub type OptionPath = Vec<String>;
 /// The panel's file, by option path.
-pub type Entries = BTreeMap<OptionPath, Value>;
+pub type Entries = BTreeMap<OptionPath, Setting>;
+
+/// What the panel sets one option to. In the panel's file it is
+/// `"value": ...` or `"add": [...], "priority": ...`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Setting {
+    /// Entries added to a list, at the priority the list's other definitions
+    /// have, so they join them instead of replacing them.
+    Additions { add: Vec<Value>, priority: i64 },
+    /// A value that replaces hand-written ones.
+    Value { value: Value },
+}
+
+impl From<Value> for Setting {
+    fn from(value: Value) -> Setting {
+        Setting::Value { value }
+    }
+}
 
 /// The panel's part in one option.
 #[derive(Debug, PartialEq)]
 pub enum PanelValue<'a> {
     None,
-    Saved(&'a Value),
-    Unsaved(&'a Value),
+    Saved(&'a Setting),
+    Unsaved(&'a Setting),
     /// The saved entry goes when the changes are saved.
     Removing,
 }
@@ -23,7 +42,7 @@ pub enum PanelValue<'a> {
 pub struct Changes {
     saved: Entries,
     /// `None` removes the saved entry.
-    unsaved: BTreeMap<OptionPath, Option<Value>>,
+    unsaved: BTreeMap<OptionPath, Option<Setting>>,
 }
 
 impl Changes {
@@ -34,11 +53,11 @@ impl Changes {
         }
     }
 
-    pub fn set(&mut self, path: &OptionPath, value: Value) {
-        if self.saved.get(path) == Some(&value) {
+    pub fn set(&mut self, path: &OptionPath, setting: Setting) {
+        if self.saved.get(path) == Some(&setting) {
             self.unsaved.remove(path);
         } else {
-            self.unsaved.insert(path.clone(), Some(value));
+            self.unsaved.insert(path.clone(), Some(setting));
         }
     }
 
@@ -55,9 +74,9 @@ impl Changes {
 
     pub fn panel_value(&self, path: &OptionPath) -> PanelValue<'_> {
         match (self.unsaved.get(path), self.saved.get(path)) {
-            (Some(Some(value)), _) => PanelValue::Unsaved(value),
+            (Some(Some(setting)), _) => PanelValue::Unsaved(setting),
             (Some(None), _) => PanelValue::Removing,
-            (None, Some(value)) => PanelValue::Saved(value),
+            (None, Some(setting)) => PanelValue::Saved(setting),
             (None, None) => PanelValue::None,
         }
     }
@@ -71,7 +90,7 @@ impl Changes {
         let mut entries = self.saved.clone();
         for (path, change) in &self.unsaved {
             match change {
-                Some(value) => entries.insert(path.clone(), value.clone()),
+                Some(setting) => entries.insert(path.clone(), setting.clone()),
                 None => entries.remove(path),
             };
         }
@@ -93,6 +112,10 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn value(value: Value) -> Setting {
+        value.into()
+    }
+
     fn path(name: &str) -> OptionPath {
         name.split('.').map(String::from).collect()
     }
@@ -100,18 +123,18 @@ mod tests {
     fn saved_ssh() -> Changes {
         Changes::new(Entries::from([(
             path("services.openssh.enable"),
-            json!(true),
+            json!(true).into(),
         )]))
     }
 
     #[test]
     fn a_change_waits_until_saved() {
         let mut changes = Changes::default();
-        changes.set(&path("time.timeZone"), json!("Europe/Amsterdam"));
+        changes.set(&path("time.timeZone"), json!("Europe/Amsterdam").into());
 
         assert_eq!(
             changes.panel_value(&path("time.timeZone")),
-            PanelValue::Unsaved(&json!("Europe/Amsterdam"))
+            PanelValue::Unsaved(&value(json!("Europe/Amsterdam")))
         );
         assert_eq!(changes.unsaved_count(), 1);
 
@@ -120,15 +143,15 @@ mod tests {
         assert_eq!(changes.unsaved_count(), 0);
         assert_eq!(
             changes.panel_value(&path("time.timeZone")),
-            PanelValue::Saved(&json!("Europe/Amsterdam"))
+            PanelValue::Saved(&value(json!("Europe/Amsterdam")))
         );
     }
 
     #[test]
     fn setting_the_saved_value_again_is_no_change() {
         let mut changes = saved_ssh();
-        changes.set(&path("services.openssh.enable"), json!(false));
-        changes.set(&path("services.openssh.enable"), json!(true));
+        changes.set(&path("services.openssh.enable"), json!(false).into());
+        changes.set(&path("services.openssh.enable"), json!(true).into());
 
         assert_eq!(changes.unsaved_count(), 0);
     }
@@ -143,14 +166,17 @@ mod tests {
         assert!(changes.to_save().is_empty());
 
         changes.undo(&ssh);
-        assert_eq!(changes.panel_value(&ssh), PanelValue::Saved(&json!(true)));
+        assert_eq!(
+            changes.panel_value(&ssh),
+            PanelValue::Saved(&value(json!(true)))
+        );
         assert_eq!(changes.unsaved_count(), 0);
     }
 
     #[test]
     fn undo_of_a_new_entry_forgets_it() {
         let mut changes = Changes::default();
-        changes.set(&path("time.timeZone"), json!("UTC"));
+        changes.set(&path("time.timeZone"), json!("UTC").into());
         changes.undo(&path("time.timeZone"));
 
         assert_eq!(
@@ -161,10 +187,28 @@ mod tests {
     }
 
     #[test]
+    fn reads_and_writes_values_and_list_additions() {
+        let json = r#"[{"value":null},{"add":[22,80],"priority":100}]"#;
+        let settings: Vec<Setting> = serde_json::from_str(json).unwrap();
+
+        assert_eq!(
+            settings,
+            [
+                value(Value::Null),
+                Setting::Additions {
+                    add: vec![json!(22), json!(80)],
+                    priority: 100
+                }
+            ]
+        );
+        assert_eq!(serde_json::to_string(&settings).unwrap(), json);
+    }
+
+    #[test]
     fn undo_of_a_changed_saved_entry_removes_it() {
         let mut changes = saved_ssh();
         let ssh = path("services.openssh.enable");
-        changes.set(&ssh, json!(false));
+        changes.set(&ssh, json!(false).into());
         changes.undo(&ssh);
 
         assert_eq!(changes.panel_value(&ssh), PanelValue::Removing);

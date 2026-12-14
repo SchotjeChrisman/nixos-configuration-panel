@@ -30,6 +30,32 @@ pub struct SetValue {
     pub files: Vec<String>,
     /// Of the definitions that count; lower wins.
     pub priority: i64,
+    /// A list's definitions that count, each with its file. Empty for other types.
+    pub definitions: Vec<Definition>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Definition {
+    /// Relative to the configuration's folder for its own files, else a store path.
+    pub file: String,
+    pub value: Value,
+}
+
+impl Definition {
+    /// `services/networking/ssh/sshd.nix` for a NixOS module in the store.
+    pub fn file_label(&self) -> String {
+        match self.file.split_once("/nixos/modules/") {
+            Some((store_path, module)) if store_path.starts_with("/nix/store/") => {
+                format!("NixOS: {module}")
+            }
+            _ => self.file.clone(),
+        }
+    }
+
+    /// Whether the panel's own module made it.
+    pub fn is_the_panels(&self) -> bool {
+        self.file.starts_with(&format!("{}/", panel_file::FOLDER))
+    }
 }
 
 impl SetValue {
@@ -73,6 +99,8 @@ struct RawEntry {
     failed: bool,
     files: Vec<String>,
     priority: i64,
+    #[serde(default)]
+    definitions: Vec<Definition>,
 }
 
 pub fn parse(json: &str) -> Result<Reading, serde_json::Error> {
@@ -86,6 +114,7 @@ pub fn parse(json: &str) -> Result<Reading, serde_json::Error> {
                 could_not_be_read: entry.failed,
                 files: entry.files,
                 priority: entry.priority,
+                definitions: entry.definitions,
             };
             (entry.loc, value)
         })
