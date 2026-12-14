@@ -6,9 +6,9 @@ use std::rc::Rc;
 use adw::prelude::*;
 
 use crate::changes::Changes;
-use crate::label::{breadcrumb, by_label, first_sentence, plain_label};
+use crate::label::{BREADCRUMB_SEPARATOR, breadcrumb, by_label, first_sentence};
 use crate::option_row::{option_row, plain_text_row, value_label};
-use crate::options::{Group, OptionInfo};
+use crate::options::{Group, OptionInfo, is_template_name};
 use crate::search::search;
 use crate::values::Values;
 
@@ -33,8 +33,8 @@ pub struct Browser {
 }
 
 pub fn show_top_level_group(browser: &Browser, path: &[String]) {
-    if let Some(group) = browser.root.find(path) {
-        browser.navigation.replace(&[group_page(browser, group)]);
+    if let Some(group) = browser.root.resolve(path) {
+        browser.navigation.replace(&[group_page(browser, &group)]);
     }
 }
 
@@ -70,8 +70,8 @@ pub fn show_new_values(browser: &Browser) {
             continue;
         };
         let layout = page.child().and_downcast::<adw::ToolbarView>();
-        if let (Some(layout), Some(group)) = (layout, browser.root.find(&path)) {
-            layout.set_content(Some(&group_contents(browser, group)));
+        if let (Some(layout), Some(group)) = (layout, browser.root.resolve(&path)) {
+            layout.set_content(Some(&group_contents(browser, &group)));
         }
     }
 }
@@ -82,8 +82,7 @@ fn group_path(tag: &str) -> Option<Vec<String>> {
 }
 
 fn group_page(browser: &Browser, group: &Group) -> adw::NavigationPage {
-    let name = group.path.last().map(String::as_str).unwrap_or_default();
-    let title = plain_label(name);
+    let title = shown_name(browser, &group.path);
     let header = adw::HeaderBar::new();
     header.set_title_widget(Some(&adw::WindowTitle::new(&title, &group.path.join("."))));
     let layout = adw::ToolbarView::new();
@@ -102,8 +101,9 @@ fn group_contents(browser: &Browser, group: &Group) -> adw::PreferencesPage {
         let in_configuration = adw::PreferencesGroup::new();
         in_configuration.set_title("In your configuration");
         for option in set_here {
-            let subtitle = breadcrumb(&option.path[group.path.len()..option.path.len() - 1]);
-            in_configuration.add(&option_row(browser, option, &subtitle));
+            let names = browser.root.shown_names(&option.path);
+            let subtitle = names[group.path.len()..names.len() - 1].join(BREADCRUMB_SEPARATOR);
+            in_configuration.add(&option_row(browser, &option, &subtitle));
         }
         page.add(&in_configuration);
     }
@@ -124,7 +124,8 @@ fn group_contents(browser: &Browser, group: &Group) -> adw::PreferencesPage {
         add_rows_gradually(&options, option_paths, {
             let browser = browser.clone();
             move |path| {
-                let option = browser.root.find(path)?.option.as_ref()?;
+                let group = browser.root.resolve(path)?;
+                let option = group.option.as_ref()?;
                 Some(option_row(
                     &browser,
                     option,
@@ -135,20 +136,86 @@ fn group_contents(browser: &Browser, group: &Group) -> adw::PreferencesPage {
         page.add(&options);
     }
 
-    let subgroup_paths = paths_in_label_order(group.subgroups().map(|subgroup| &subgroup.path));
+    if group.template().is_some() {
+        page.add(&named_entries(browser, group));
+    }
+
+    let subgroups_shown = group.subgroups().filter(|subgroup| {
+        subgroup
+            .path
+            .last()
+            .is_none_or(|name| !is_template_name(name))
+    });
+    let subgroup_paths = paths_in_label_order(subgroups_shown.map(|subgroup| &subgroup.path));
     if !subgroup_paths.is_empty() {
         let subgroups = adw::PreferencesGroup::new();
         add_rows_gradually(&subgroups, subgroup_paths, {
             let browser = browser.clone();
-            move |path| Some(group_row(&browser, browser.root.find(path)?, ""))
+            move |path| {
+                Some(group_row(
+                    &browser,
+                    browser.root.resolve(path)?.as_ref(),
+                    "",
+                ))
+            }
         });
         page.add(&subgroups);
     }
     page
 }
 
+/// The entries of an attribute set of submodules (`users.users.chris`) that
+/// the configuration or the panel sets, and a row that adds one.
+fn named_entries(browser: &Browser, group: &Group) -> adw::PreferencesGroup {
+    let section = adw::PreferencesGroup::new();
+    section.set_title("Entries");
+    let depth = group.path.len();
+    let saved_or_staged = browser.changes.borrow().to_save();
+    let mut names: Vec<String> = browser
+        .values
+        .borrow()
+        .keys()
+        .chain(saved_or_staged.keys())
+        .filter(|path| path.len() > depth + 1 && path.starts_with(&group.path))
+        .map(|path| path[depth].clone())
+        .collect();
+    names.sort();
+    names.dedup();
+    for name in names {
+        let path = [group.path.as_slice(), std::slice::from_ref(&name)].concat();
+        if let Some(entry) = browser.root.resolve(&path) {
+            section.add(&group_row(browser, &entry, ""));
+        }
+    }
+    section.add(&new_entry_row(browser, &group.path));
+    section
+}
+
+fn new_entry_row(browser: &Browser, group_path: &[String]) -> adw::EntryRow {
+    let row = adw::EntryRow::new();
+    row.set_title("Add an entry by name");
+    row.set_show_apply_button(true);
+    row.connect_apply({
+        let browser = browser.clone();
+        let group_path = group_path.to_vec();
+        move |row| {
+            let name = row.text().trim().to_string();
+            if name.is_empty() || name == "*" || is_template_name(&name) {
+                row.add_css_class("error");
+                return;
+            }
+            let path = [group_path.as_slice(), &[name]].concat();
+            if let Some(entry) = browser.root.resolve(&path) {
+                // Nothing is written until an option of the new entry is set.
+                browser.navigation.push(&group_page(&browser, &entry));
+            }
+        }
+    });
+    row
+}
+
 /// The options in a group and its subgroups that the configuration sets, in path order.
-fn set_options_within<'a>(browser: &Browser, group: &'a Group) -> Vec<&'a OptionInfo> {
+fn set_options_within(browser: &Browser, group: &Group) -> Vec<OptionInfo> {
     let mut paths: Vec<Vec<String>> = browser
         .values
         .borrow()
@@ -159,7 +226,7 @@ fn set_options_within<'a>(browser: &Browser, group: &'a Group) -> Vec<&'a Option
     paths.sort();
     paths
         .iter()
-        .filter_map(|path| group.find(&path[group.path.len()..])?.option.as_ref())
+        .filter_map(|path| group.resolve(&path[group.path.len()..])?.option.clone())
         .collect()
 }
 
@@ -273,14 +340,17 @@ fn status(title: &str, description: &str) -> gtk::Widget {
     page.upcast()
 }
 
+fn shown_name(browser: &Browser, path: &[String]) -> String {
+    browser.root.shown_names(path).pop().unwrap_or_default()
+}
+
 fn parent_breadcrumb(path: &[String]) -> String {
     breadcrumb(&path[..path.len().saturating_sub(1)])
 }
 
 /// A row that opens the page of a group.
 fn group_row(browser: &Browser, group: &Group, subtitle: &str) -> adw::ActionRow {
-    let name = group.path.last().map(String::as_str).unwrap_or_default();
-    let row = plain_text_row(&plain_label(name), subtitle);
+    let row = plain_text_row(&shown_name(browser, &group.path), subtitle);
     row.add_suffix(&value_label(&group.option_count().to_string()));
     row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
     row.set_activatable(true);
@@ -288,8 +358,8 @@ fn group_row(browser: &Browser, group: &Group, subtitle: &str) -> adw::ActionRow
         let browser = browser.clone();
         let path = group.path.clone();
         move |_| {
-            if let Some(group) = browser.root.find(&path) {
-                browser.navigation.push(&group_page(&browser, group));
+            if let Some(group) = browser.root.resolve(&path) {
+                browser.navigation.push(&group_page(&browser, &group));
             }
         }
     });

@@ -1,8 +1,11 @@
 //! The option list of a NixOS system (`options.json`) as a tree of groups.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
+
+use crate::label::plain_label;
 
 /// One NixOS option, as documented by the system that declares it.
 #[derive(Debug, Clone, PartialEq)]
@@ -18,7 +21,7 @@ pub struct OptionInfo {
 
 /// A node of the option tree: `services`, `services.openssh`, and so on.
 /// A node can be an option and hold further options at once (`users.users`).
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct Group {
     pub path: Vec<String>,
     pub option: Option<OptionInfo>,
@@ -26,9 +29,64 @@ pub struct Group {
 }
 
 impl Group {
-    pub fn find(&self, path: &[String]) -> Option<&Group> {
+    /// Like `find`, but a name the tree does not hold goes through the group's
+    /// template (`users.users.<name>` for `users.users.chris`), renamed.
+    pub fn resolve(&self, path: &[String]) -> Option<Cow<'_, Group>> {
+        let mut group = self;
+        for (depth, name) in path.iter().enumerate() {
+            group = match group.children.get(name) {
+                Some(child) => child,
+                None => {
+                    let start = [group.path.as_slice(), std::slice::from_ref(name)].concat();
+                    let named = group.template()?.renamed(&start);
+                    let found = named.resolve(&path[depth + 1..])?.into_owned();
+                    return Some(Cow::Owned(found));
+                }
+            };
+        }
+        Some(Cow::Borrowed(group))
+    }
+
+    /// How each part of `path` is shown: as a label, or as written when it is
+    /// the name of an entry (`users.users.chris`), which a label would change.
+    pub fn shown_names(&self, path: &[String]) -> Vec<String> {
+        let mut group = Some(self);
         path.iter()
-            .try_fold(self, |group, name| group.children.get(name))
+            .map(|name| {
+                let child = group.and_then(|group| group.children.get(name));
+                let template = group.and_then(Group::template);
+                group = child.or(template);
+                match (child, template) {
+                    (None, Some(_)) => name.clone(),
+                    _ => plain_label(name),
+                }
+            })
+            .collect()
+    }
+
+    /// The child that stands for every named entry, such as `<name>`.
+    pub fn template(&self) -> Option<&Group> {
+        self.children
+            .iter()
+            .find(|(name, _)| is_template_name(name))
+            .map(|(_, child)| child)
+    }
+
+    /// A copy whose paths start with `start` instead of this group's path.
+    fn renamed(&self, start: &[String]) -> Group {
+        let rename = |path: &[String]| [start, &path[start.len()..]].concat();
+        Group {
+            path: rename(&self.path),
+            option: self.option.clone().map(|option| OptionInfo {
+                path: rename(&option.path),
+                ..option
+            }),
+            children: self
+                .children
+                .iter()
+                .map(|(name, child)| (name.clone(), child.renamed(start)))
+                .collect(),
+        }
     }
 
     /// Children that are plain options, without further options below them.
@@ -64,6 +122,11 @@ impl Group {
         }
         found
     }
+}
+
+/// `<name>`: a part of an option path that stands for any name.
+pub fn is_template_name(name: &str) -> bool {
+    name.starts_with('<') && name.ends_with('>')
 }
 
 #[derive(Deserialize)]
@@ -201,7 +264,7 @@ mod tests {
     #[test]
     fn builds_a_tree_from_option_paths() {
         let root = parse(SAMPLE).unwrap();
-        let openssh = root.find(&path(&["services", "openssh"])).unwrap();
+        let openssh = root.resolve(&path(&["services", "openssh"])).unwrap();
 
         assert_eq!(openssh.path, path(&["services", "openssh"]));
         assert!(openssh.option.is_none());
@@ -216,7 +279,7 @@ mod tests {
     fn reads_every_documented_field() {
         let root = parse(SAMPLE).unwrap();
         let enable = root
-            .find(&path(&["services", "openssh", "enable"]))
+            .resolve(&path(&["services", "openssh", "enable"]))
             .and_then(|group| group.option.clone())
             .unwrap();
 
@@ -235,7 +298,7 @@ mod tests {
     fn accepts_declarations_given_as_links() {
         let root = parse(SAMPLE).unwrap();
         let ports = root
-            .find(&path(&["services", "openssh", "ports"]))
+            .resolve(&path(&["services", "openssh", "ports"]))
             .and_then(|group| group.option.clone())
             .unwrap();
 
@@ -246,13 +309,40 @@ mod tests {
     #[test]
     fn a_node_can_be_an_option_and_a_group() {
         let root = parse(SAMPLE).unwrap();
-        let users = root.find(&path(&["users"])).unwrap();
+        let users = root.resolve(&path(&["users"])).unwrap();
         let accounts = users.subgroups().next().unwrap();
 
         assert_eq!(accounts.path, path(&["users", "users"]));
         assert!(accounts.option.is_some());
         assert_eq!(users.leaf_options().count(), 0);
         assert_eq!(users.option_count(), 2);
+    }
+
+    #[test]
+    fn resolves_a_named_entry_through_its_template() {
+        let root = parse(SAMPLE).unwrap();
+        let chris = root.resolve(&path(&["users", "users", "chris"])).unwrap();
+        let shell = chris.leaf_options().next().unwrap();
+
+        assert_eq!(chris.path, path(&["users", "users", "chris"]));
+        assert_eq!(shell.path, path(&["users", "users", "chris", "shell"]));
+        assert!(matches!(
+            root.resolve(&path(&["services", "openssh"])),
+            Some(Cow::Borrowed(_))
+        ));
+        assert!(root.resolve(&path(&["services", "nothing"])).is_none());
+
+        assert_eq!(
+            root.shown_names(&path(&["users", "users", "chris", "shell"])),
+            ["Users", "Users", "chris", "Shell"]
+        );
+
+        let accounts = root.resolve(&path(&["users", "users"])).unwrap();
+        let from_accounts = accounts.resolve(&path(&["chris", "shell"])).unwrap();
+        assert_eq!(
+            from_accounts.option.as_ref().unwrap().path,
+            path(&["users", "users", "chris", "shell"])
+        );
     }
 
     #[test]
@@ -266,7 +356,7 @@ mod tests {
     #[test]
     fn lists_descendants_parents_first() {
         let root = parse(SAMPLE).unwrap();
-        let services = root.find(&path(&["services"])).unwrap();
+        let services = root.resolve(&path(&["services"])).unwrap();
 
         let paths: Vec<_> = services
             .descendants()
@@ -299,7 +389,7 @@ mod tests {
 
         assert!(root.option_count() > 10_000);
         assert!(
-            root.find(&path(&["services", "openssh", "enable"]))
+            root.resolve(&path(&["services", "openssh", "enable"]))
                 .is_some()
         );
     }

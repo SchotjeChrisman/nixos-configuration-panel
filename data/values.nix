@@ -66,7 +66,7 @@ let
         lib.hasSuffix ".nix" file
         || lib.hasInfix "/nixos-configuration-panel/" file && lib.hasSuffix ".json" file;
       nixFiles = builtins.filter isRead (map toString (lib.filesystem.listFilesRecursive root));
-      words = file: builtins.filter builtins.isString (builtins.split "[^A-Za-z0-9_'-]+" (builtins.readFile file));
+      words = file: wordsOf (builtins.readFile file);
     in
     builtins.listToAttrs (
       map (word: {
@@ -74,7 +74,14 @@ let
         value = true;
       }) (lib.concatMap words nixFiles)
     );
-  isMentioned = option: builtins.all (part: ownWords ? ${part}) option.loc;
+  wordsOf =
+    text:
+    builtins.filter (word: builtins.isString word && word != "") (
+      builtins.split "[^A-Za-z0-9_'-]+" text
+    );
+  # A name such as environment.etc."foo.conf" is written as several words.
+  isMentioned =
+    option: builtins.all (part: builtins.all (word: ownWords ? ${word}) (wordsOf part)) option.loc;
   # The panel finds the option to skip by this context line, because the abort itself often
   # names another option that this one's definitions depend on.
   isSetByOwnFiles =
@@ -94,10 +101,25 @@ let
   isOpened =
     option:
     option.type.name == "submodule" && option ? valueMeta.configuration && isSetByOwnFiles option;
+  # Each named entry of an attribute set of submodules (users.users.<name>) is a submodule of its own.
+  hasNamedEntries =
+    option:
+    builtins.elem option.type.name [
+      "attrsOf"
+      "lazyAttrsOf"
+    ]
+    && option.type.nestedTypes.elemType.name or "" == "submodule"
+    && option ? valueMeta.attrs
+    && isSetByOwnFiles option;
+  optionsOf = configuration: lib.collect lib.isOption configuration.options;
   withSubOptions =
     option:
     if isOpened option then
-      lib.concatMap withSubOptions (lib.collect lib.isOption option.valueMeta.configuration.options)
+      lib.concatMap withSubOptions (optionsOf option.valueMeta.configuration)
+    else if hasNamedEntries option then
+      lib.concatMap (entry: lib.concatMap withSubOptions (optionsOf entry.configuration)) (
+        builtins.attrValues option.valueMeta.attrs
+      )
     else
       [ option ];
 

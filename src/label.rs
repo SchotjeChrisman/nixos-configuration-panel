@@ -33,11 +33,13 @@ pub fn by_label(left: &str, right: &str) -> std::cmp::Ordering {
 }
 
 /// The labels of a path joined for display: "Services › Openssh".
+pub const BREADCRUMB_SEPARATOR: &str = " › ";
+
 pub fn breadcrumb(path: &[String]) -> String {
     path.iter()
         .map(|name| plain_label(name))
         .collect::<Vec<_>>()
-        .join(" › ")
+        .join(BREADCRUMB_SEPARATOR)
 }
 
 fn split_into_words(name: &str) -> Vec<String> {

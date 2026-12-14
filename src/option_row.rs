@@ -11,7 +11,7 @@ use crate::label::plain_label;
 use crate::list_page::list_row;
 use crate::nix_dialog;
 use crate::nix_text;
-use crate::options::OptionInfo;
+use crate::options::{OptionInfo, is_template_name};
 use crate::pages::Browser;
 use crate::values::SetValue;
 
@@ -178,7 +178,7 @@ pub fn names_a_template(option: &OptionInfo) -> bool {
     option
         .path
         .iter()
-        .any(|name| name == "*" || name.starts_with('<') && name.ends_with('>'))
+        .any(|name| name == "*" || is_template_name(name))
 }
 
 fn read_only_value(option: &OptionInfo, set_value: Option<&SetValue>) -> gtk::Widget {

@@ -13,8 +13,9 @@ use crate::activate::Action;
 use crate::applied::Difference;
 use crate::build::{self, Progress};
 use crate::changes::Setting;
-use crate::label::{breadcrumb, plain_label};
+use crate::label::BREADCRUMB_SEPARATOR;
 use crate::option_row::{plain_text_row, value_label};
+use crate::options::Group;
 use crate::panel::{Panel, show_problem};
 use crate::system_diff::{self, SystemDiff};
 use crate::system_view::{self, button_row, plain_row};
@@ -74,7 +75,7 @@ impl ChangesPage {
             made.add(&plain_row("None"));
         }
         for difference in &differences {
-            made.add(&difference_row(difference));
+            made.add(&difference_row(&self.panel.browser.root, difference));
         }
         page.add(&made);
 
@@ -378,10 +379,10 @@ impl BuildingView {
     }
 }
 
-fn difference_row(difference: &Difference) -> adw::ActionRow {
-    let path = &difference.option;
-    let name = path.last().map(String::as_str).unwrap_or_default();
-    let row = plain_text_row(&plain_label(name), &breadcrumb(&path[..path.len() - 1]));
+fn difference_row(root: &Group, difference: &Difference) -> adw::ActionRow {
+    let mut names = root.shown_names(&difference.option);
+    let name = names.pop().unwrap_or_default();
+    let row = plain_text_row(&name, &names.join(BREADCRUMB_SEPARATOR));
     let shown = |setting: &Option<Setting>| match setting {
         None => "Not set by the panel".to_string(),
         Some(Setting::Value { value }) => display(value),
