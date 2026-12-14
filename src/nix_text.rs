@@ -13,9 +13,14 @@ pub fn check(text: &str) -> Result<(), String> {
     if text.trim().is_empty() {
         return Err("Type a Nix expression.".to_string());
     }
+    parses(&format!("{FUNCTION_HEAD}{text}\n"))
+}
+
+/// Whether Nix itself parses `expression`; else Nix's message. Starts a process.
+pub fn parses(expression: &str) -> Result<(), String> {
     let output = Command::new("nix-instantiate")
         .args(["--parse", "--expr"])
-        .arg(format!("{FUNCTION_HEAD}{text}\n"))
+        .arg(expression)
         .output()
         .map_err(|error| format!("nix-instantiate could not be started: {error}"))?;
     if output.status.success() {

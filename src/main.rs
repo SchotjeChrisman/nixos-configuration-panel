@@ -8,6 +8,7 @@ mod control;
 mod details;
 mod generations;
 mod generations_page;
+mod import_edit;
 mod label;
 mod list_entries;
 mod list_page;

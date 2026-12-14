@@ -10,6 +10,7 @@ use adw::prelude::*;
 use crate::applied::{self, Difference};
 use crate::changes::{Changes, Entries};
 use crate::configuration::{self, Configuration};
+use crate::import_edit::{self, Added};
 use crate::options::Group;
 use crate::pages::{self, Browser};
 use crate::panel_file::PanelFile;
@@ -403,6 +404,9 @@ impl Panel {
         dialog.set_extra_child(Some(&shown_line));
         dialog.add_response("close", "Close");
         dialog.add_response("copy", "Copy Line");
+        if configuration.folder.join("configuration.nix").exists() {
+            dialog.add_response("add", "Add It for Me");
+        }
         dialog.add_response("check", "Check Again");
         dialog.set_response_appearance("check", adw::ResponseAppearance::Suggested);
         dialog.set_default_response(Some("check"));
@@ -410,11 +414,42 @@ impl Panel {
             let panel = self.clone();
             move |_, response| match response {
                 "copy" => panel.notices.clipboard().set_text(&line),
+                "add" => panel.add_import_line(),
                 "check" => panel.read_values(),
                 _ => {}
             }
         });
         dialog.present(Some(&self.notices));
+    }
+
+    /// Off the main thread: the edit asks Nix to parse the result.
+    fn add_import_line(self: &Rc<Panel>) {
+        let Some((configuration, file)) = &self.place else {
+            return;
+        };
+        let folder = configuration.folder.clone();
+        let host = configuration.host.clone();
+        let import = format!("./{}", file.module());
+        let panel = self.clone();
+        gtk::glib::spawn_future_local(async move {
+            let added = gtk::gio::spawn_blocking(move || {
+                import_edit::add_to_configuration(&folder, &import)
+            })
+            .await
+            .unwrap_or_else(|_| Err("The edit stopped unexpectedly.".to_string()));
+            match added {
+                Ok(Added::Text(_)) => panel.read_values(),
+                Ok(Added::AlreadyThere) => show_problem(
+                    &panel.notices,
+                    "The line is in configuration.nix already",
+                    format!(
+                        "The configuration built for {host} does not read configuration.nix; add \
+                         the line to the file it does read."
+                    ),
+                ),
+                Err(problem) => show_problem(&panel.notices, "Could not add the line", problem),
+            }
+        });
     }
 }
 
