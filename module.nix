@@ -1,12 +1,31 @@
 {
   config,
+  options,
   lib,
   pkgs,
+  modulesPath,
   ...
 }:
 
 let
   cfg = config.programs.nixos-configuration-panel;
+
+  nixpkgsSource = dirOf (dirOf modulesPath);
+
+  optionList = pkgs.nixosOptionsDoc {
+    options = builtins.removeAttrs options [ "_module" ];
+    # An option of the user's own without a description must not fail the system build.
+    warningsAreErrors = false;
+    # The panel tells NixOS's own options from the user's by these relative paths.
+    transformOptions =
+      option:
+      option
+      // {
+        declarations = map (
+          declaration: lib.removePrefix "${toString nixpkgsSource}/" (toString declaration)
+        ) option.declarations;
+      };
+  };
 in
 {
   options.programs.nixos-configuration-panel = {
@@ -56,10 +75,10 @@ in
       };
     };
 
-    # The panel browses the options of this very system. NixOS only builds the
-    # list when its own documentation is on.
-    environment.etc."nixos-configuration-panel/options.json" = lib.mkIf config.documentation.nixos.enable {
-      source = "${config.system.build.manual.optionsJSON}/share/doc/nixos/options.json";
-    };
+    # The panel browses the options of this very system, its own modules included.
+    # Built from this evaluation rather than taken from the manual, whose separate,
+    # stripped-down evaluation fails on modules whose defaults read other options.
+    environment.etc."nixos-configuration-panel/options.json".source =
+      "${optionList.optionsJSON}/share/doc/nixos/options.json";
   };
 }

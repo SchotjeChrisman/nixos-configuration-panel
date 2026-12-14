@@ -37,13 +37,10 @@ NixOS 26.05 and needs libadwaita 1.9 or newer.
 }
 ```
 
-The module installs the panel and links the option list of your system to
+The module installs the panel and builds the option list of your system,
 `/etc/nixos-configuration-panel/options.json`, which is what the panel reads.
-NixOS builds that list as part of its own documentation, so
-`documentation.nixos.enable` has to stay on. The list holds the options of
-NixOS itself; to include the options of your own modules, also set
-`documentation.nixos.includeAllModules = true`. Their groups are then listed
-first in the sidebar, under "Your modules".
+The list holds the options of NixOS and of your own modules; the groups of your
+own modules are listed first in the sidebar, under "Your modules".
 
 The panel works on a configuration in a folder of its own,
 `/var/lib/nixos-configuration-panel`, which the module creates for `owner`,
