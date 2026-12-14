@@ -21,3 +21,24 @@ jobs:
         run: nix build --print-build-logs
       - name: Run the flake checks
         run: nix flake check --print-build-logs
+
+  # The rolling release follows main: its tag moves to each commit whose build passed.
+  rolling-release:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: rolling-release
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Move the rolling tag to this commit
+        run: |
+          if gh release view rolling > /dev/null 2>&1; then
+            gh api --method PATCH "repos/$GH_REPO/git/refs/tags/rolling" -f sha="$GITHUB_SHA" -F force=true
+          else
+            gh release create rolling --target "$GITHUB_SHA" --prerelease --title "Rolling release" \
+              --notes "Follows main: the tag moves to every commit on main whose build passed. Use it as a flake input with github:$GH_REPO/rolling."
+          fi

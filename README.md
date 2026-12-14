@@ -17,7 +17,7 @@ NixOS 26.05 and needs libadwaita 1.9 or newer.
 ```nix
 {
   inputs.nixos-configuration-panel = {
-    url = "github:SchotjeChrisman/nixos-configuration-panel";
+    url = "github:SchotjeChrisman/nixos-configuration-panel/rolling";
     inputs.nixpkgs.follows = "nixpkgs";
   };
 
@@ -36,6 +36,10 @@ NixOS 26.05 and needs libadwaita 1.9 or newer.
   };
 }
 ```
+
+`rolling` is the rolling release: a tag that follows `main`, moved to every
+commit whose build passed. `nix flake update nixos-configuration-panel` takes
+the latest.
 
 The module installs the panel and builds the option list of your system,
 `/etc/nixos-configuration-panel/options.json`, which is what the panel reads.
