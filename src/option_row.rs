@@ -9,6 +9,8 @@ use crate::control::{Control, literal_value};
 use crate::details;
 use crate::label::plain_label;
 use crate::list_page::list_row;
+use crate::nix_dialog;
+use crate::nix_text;
 use crate::options::OptionInfo;
 use crate::pages::Browser;
 use crate::values::SetValue;
@@ -17,6 +19,8 @@ const DESCRIPTION_LINES_ON_A_ROW: i32 = 2;
 const WIDEST_VALUE_IN_CHARACTERS: i32 = 24;
 const TEXT_FIELD_WIDTH_IN_CHARACTERS: i32 = 20;
 const SPACE_BETWEEN_SUFFIXES: i32 = 6;
+/// Plain definitions, which the panel's Nix text joins for types that merge.
+const PLAIN_PRIORITY: i64 = 100;
 
 pub fn option_row(browser: &Browser, option: &OptionInfo, subtitle: &str) -> adw::ActionRow {
     if Control::for_list(&option.type_name).is_some() {
@@ -50,6 +54,16 @@ fn show_value(browser: &Browser, option: &OptionInfo, suffix: &gtk::Box) {
         // Only list options get additions, and they have rows of their own.
         PanelValue::Saved(Setting::Additions { .. })
         | PanelValue::Unsaved(Setting::Additions { .. }) => None,
+        PanelValue::Saved(Setting::Nix { nix, .. })
+        | PanelValue::Unsaved(Setting::Nix { nix, .. }) => {
+            let shown = value_label(&first_line(nix));
+            shown.remove_css_class("dim-label");
+            suffix.append(&shown);
+            if let Some(edit) = nix_button(browser, option, set_value.as_ref(), nix, suffix) {
+                suffix.append(&edit);
+            }
+            return suffix.append(&undo);
+        }
         PanelValue::Removing => {
             suffix.append(&value_label("Removed on save"));
             undo.set_tooltip_text(Some("Keep the panel's value"));
@@ -76,11 +90,15 @@ fn show_current(
     undo: &gtk::Button,
 ) {
     let control = editable_control(browser, option, set_value);
+    let has_control = control.is_some();
     match (control, current) {
         (Some(control), Some(value)) if control.accepts(&value) => {
             suffix.append(&control_widget(browser, option, &control, &value, undo));
         }
         _ => suffix.append(&read_only_value(option, set_value)),
+    }
+    if !has_control && let Some(edit) = nix_button(browser, option, set_value, "", suffix) {
+        suffix.append(&edit);
     }
     suffix.append(undo);
 }
@@ -99,6 +117,60 @@ fn editable_control(
 fn can_be_set(browser: &Browser, option: &OptionInfo, set_value: Option<&SetValue>) -> bool {
     let is_forced = set_value.is_some_and(SetValue::is_forced);
     browser.can_edit.get() && !option.is_read_only && !is_forced && !names_a_template(option)
+}
+
+/// The button that sets an option without a control as Nix text.
+fn nix_button(
+    browser: &Browser,
+    option: &OptionInfo,
+    set_value: Option<&SetValue>,
+    text: &str,
+    suffix: &gtk::Box,
+) -> Option<gtk::Button> {
+    let has_control = Control::for_type(&option.type_name).is_some();
+    if has_control || !can_be_set(browser, option, set_value) {
+        return None;
+    }
+    let merges = nix_text::merges_definitions(&option.type_name);
+    // Joining needs the others' priority; 1500 when only the default sets it.
+    // ponytail: the reader knows it only for options set in the user's own files; for others
+    // the panel joins at 100, which replaces a default. Evaluate the option's priority when that matters.
+    let priority = merges.then(|| {
+        set_value.map_or(PLAIN_PRIORITY, |set_value| {
+            set_value.priority.max(PLAIN_PRIORITY)
+        })
+    });
+    let explanation = if merges {
+        "Joins what your files and NixOS set. pkgs, lib and config can be used."
+    } else {
+        "Replaces what your files set. pkgs, lib and config can be used."
+    };
+    let edit = gtk::Button::from_icon_name("document-edit-symbolic");
+    edit.set_tooltip_text(Some("Set as Nix"));
+    edit.set_valign(gtk::Align::Center);
+    edit.add_css_class("flat");
+    edit.connect_clicked({
+        let browser = browser.clone();
+        let option = option.clone();
+        let suffix = suffix.clone();
+        let text = text.to_string();
+        move |edit| {
+            let name = option.path.last().map(String::as_str).unwrap_or_default();
+            let set = {
+                let browser = browser.clone();
+                let option = option.clone();
+                let suffix = suffix.clone();
+                move |nix: String| {
+                    let setting = Setting::Nix { nix, priority };
+                    browser.changes.borrow_mut().set(&option.path, setting);
+                    show_value(&browser, &option, &suffix);
+                    (browser.on_change)();
+                }
+            };
+            nix_dialog::present(edit, &plain_label(name), &text, explanation, set);
+        }
+    });
+    Some(edit)
 }
 
 /// `users.users.<name>.shell` stands for every user; writing it would set a user named `<name>`.

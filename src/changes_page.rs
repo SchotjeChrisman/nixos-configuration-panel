@@ -389,6 +389,9 @@ fn difference_row(difference: &Difference) -> adw::ActionRow {
             let entries: Vec<String> = add.iter().map(display).collect();
             format!("Adds {}", entries.join(", "))
         }
+        Some(Setting::Nix { nix, .. }) => {
+            format!("Nix: {}", nix.lines().next().unwrap_or_default())
+        }
     };
     let label = value_label(&format!(
         "{} → {}",

@@ -11,13 +11,20 @@ pub type OptionPath = Vec<String>;
 pub type Entries = BTreeMap<OptionPath, Setting>;
 
 /// What the panel sets one option to. In the panel's file it is
-/// `"value": ...` or `"add": [...], "priority": ...`.
+/// `"value": ...`, `"add": [...], "priority": ...` or `"nix": "..."`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Setting {
     /// Entries added to a list, at the priority the list's other definitions
     /// have, so they join them instead of replacing them.
     Additions { add: Vec<Value>, priority: i64 },
+    /// Nix text, for types the panel has no control for. Without a priority it
+    /// replaces hand-written values; with one it joins definitions that merge.
+    Nix {
+        nix: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        priority: Option<i64>,
+    },
     /// A value that replaces hand-written ones.
     Value { value: Value },
 }
@@ -188,7 +195,7 @@ mod tests {
 
     #[test]
     fn reads_and_writes_values_and_list_additions() {
-        let json = r#"[{"value":null},{"add":[22,80],"priority":100}]"#;
+        let json = r#"[{"value":null},{"add":[22,80],"priority":100},{"nix":"[ pkgs.hello ]"},{"nix":"{ }","priority":1500}]"#;
         let settings: Vec<Setting> = serde_json::from_str(json).unwrap();
 
         assert_eq!(
@@ -198,6 +205,14 @@ mod tests {
                 Setting::Additions {
                     add: vec![json!(22), json!(80)],
                     priority: 100
+                },
+                Setting::Nix {
+                    nix: "[ pkgs.hello ]".to_string(),
+                    priority: None
+                },
+                Setting::Nix {
+                    nix: "{ }".to_string(),
+                    priority: Some(1500)
                 }
             ]
         );

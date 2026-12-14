@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::changes::{Entries, OptionPath, Setting};
+use crate::nix_text;
 use serde::{Deserialize, Serialize};
 
 pub const FOLDER: &str = "nixos-configuration-panel";
@@ -125,10 +126,11 @@ pub fn values_text(entries: &Entries) -> String {
 }
 
 fn module_text(host: &str) -> String {
+    let head = nix_text::FUNCTION_HEAD.replace('\n', "\\n");
     format!(
         r#"# Written by the NixOS configuration panel, which rewrites this file and {host}.json whole.
 # The values are in {host}.json; this module sets them above hand-written values and below forced ones.
-{{ lib, ... }}:
+{{ lib, pkgs, config, ... }}:
 {{
   options.nixos-configuration-panel.isImported = lib.mkOption {{
     internal = true;
@@ -141,6 +143,12 @@ fn module_text(host: &str) -> String {
       lib.setAttrByPath entry.option (
         if entry ? add then
           lib.mkOverride entry.priority entry.add
+        else if entry ? nix then
+          lib.mkOverride (entry.priority or {PRIORITY}) (
+            import (builtins.toFile "nixos-configuration-panel-value.nix" "{head}${{entry.nix}}\n") {{
+              inherit pkgs lib config;
+            }}
+          )
         else
           lib.mkOverride {PRIORITY} entry.value
       )
@@ -228,6 +236,7 @@ mod tests {
 
         assert!(text.contains("lib.importJSON ./chris-laptop.json"));
         assert!(text.contains("lib.mkOverride 75 entry.value"));
+        assert!(text.contains(r#""{ pkgs, lib, config, ... }:\n${entry.nix}\n""#));
     }
 
     #[test]
