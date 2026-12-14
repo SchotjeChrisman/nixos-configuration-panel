@@ -32,7 +32,7 @@ pub struct Browser {
     pub sidebar: adw::Sidebar,
 }
 
-pub fn show_top_level_group(browser: &Browser, path: &[String]) {
+pub fn show_sidebar_group(browser: &Browser, path: &[String]) {
     if let Some(group) = browser.root.resolve(path) {
         browser.navigation.replace(&[group_page(browser, &group)]);
     }

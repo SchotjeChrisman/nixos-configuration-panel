@@ -133,7 +133,8 @@ fn sidebar_page(panel: &Rc<Panel>) -> adw::NavigationPage {
     adw::NavigationPage::new(&layout, WINDOW_TITLE)
 }
 
-/// The Changes and Generations pages first, then one item per top-level group.
+/// The Changes and Generations pages first, then the groups of the
+/// configuration's own modules, then one item per top-level group of NixOS.
 fn fill_sidebar(panel: &Rc<Panel>) {
     let browser = &panel.browser;
     let changes = ChangesPage::new(panel);
@@ -149,27 +150,33 @@ fn fill_sidebar(panel: &Rc<Panel>) {
     let items_before_groups = system.items().n_items();
     browser.sidebar.append(system);
 
+    let mut own_modules: Vec<Vec<String>> = browser
+        .root
+        .own_module_groups()
+        .into_iter()
+        .map(|group| group.path.clone())
+        .collect();
+    own_modules.sort_by(|left, right| by_label(&left[left.len() - 1], &right[right.len() - 1]));
     let mut top_level: Vec<Vec<String>> = browser
         .root
         .children
         .values()
         .map(|group| group.path.clone())
+        .filter(|path| !own_modules.contains(path))
         .collect();
     top_level.sort_by(|left, right| by_label(&left[0], &right[0]));
 
-    let section = adw::SidebarSection::new();
-    section.set_title(Some("Options"));
-    for path in &top_level {
-        let name = &path[0];
-        let item = adw::SidebarItem::new(&plain_label(name));
-        item.set_icon_name(Some(icon_for(name)));
-        section.append(item);
+    if !own_modules.is_empty() {
+        browser
+            .sidebar
+            .append(group_section("Your modules", &own_modules));
     }
-    browser.sidebar.append(section);
+    browser.sidebar.append(group_section("Options", &top_level));
+    let groups = [own_modules, top_level].concat();
 
-    if let Some(first) = top_level.first() {
+    if let Some(first) = groups.first() {
         browser.sidebar.set_selected(items_before_groups);
-        pages::show_top_level_group(browser, first);
+        pages::show_sidebar_group(browser, first);
     }
     browser.sidebar.connect_activated({
         let browser = browser.clone();
@@ -182,12 +189,23 @@ fn fill_sidebar(panel: &Rc<Panel>) {
                 generations.show();
                 pages::show_page(&browser, &generations.page);
             }
-            _ => pages::show_top_level_group(
-                &browser,
-                &top_level[(index - items_before_groups) as usize],
-            ),
+            _ => {
+                pages::show_sidebar_group(&browser, &groups[(index - items_before_groups) as usize])
+            }
         }
     });
+}
+
+fn group_section(title: &str, paths: &[Vec<String>]) -> adw::SidebarSection {
+    let section = adw::SidebarSection::new();
+    section.set_title(Some(title));
+    for path in paths {
+        let name = &path[path.len() - 1];
+        let item = adw::SidebarItem::new(&plain_label(name));
+        item.set_icon_name(Some(icon_for(name)));
+        section.append(item);
+    }
+    section
 }
 
 /// Stock Adwaita icons for the option groups every NixOS system has.

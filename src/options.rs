@@ -19,6 +19,15 @@ pub struct OptionInfo {
     pub is_read_only: bool,
 }
 
+impl OptionInfo {
+    /// Declared outside NixOS, in the configuration's own modules or another
+    /// flake's: the option list names those by their absolute path, and the
+    /// modules of NixOS relative to nixpkgs (`nixos/modules/…`, `<nixpkgs/…>`).
+    pub fn is_from_own_modules(&self) -> bool {
+        !self.declared_in.is_empty() && self.declared_in.iter().all(|file| file.starts_with('/'))
+    }
+}
+
 /// A node of the option tree: `services`, `services.openssh`, and so on.
 /// A node can be an option and hold further options at once (`users.users`).
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -45,6 +54,25 @@ impl Group {
             };
         }
         Some(Cow::Borrowed(group))
+    }
+
+    /// The largest groups below this one whose options all come from the
+    /// configuration's own modules, in path order.
+    pub fn own_module_groups(&self) -> Vec<&Group> {
+        if self.option_count() > 0 && self.all_from_own_modules() {
+            return vec![self];
+        }
+        self.children
+            .values()
+            .flat_map(Group::own_module_groups)
+            .collect()
+    }
+
+    fn all_from_own_modules(&self) -> bool {
+        self.option
+            .as_ref()
+            .is_none_or(OptionInfo::is_from_own_modules)
+            && self.children.values().all(Group::all_from_own_modules)
     }
 
     /// How each part of `path` is shown: as a label, or as written when it is
@@ -343,6 +371,33 @@ mod tests {
             from_accounts.option.as_ref().unwrap().path,
             path(&["users", "users", "chris", "shell"])
         );
+    }
+
+    #[test]
+    fn finds_the_groups_of_own_modules() {
+        let own = r#"{
+            "my.backups.enable": {
+                "loc": ["my", "backups", "enable"],
+                "declarations": ["/nix/store/abc-source/modules/backups.nix"]
+            },
+            "services.myapp.enable": {
+                "loc": ["services", "myapp", "enable"],
+                "declarations": ["/nix/store/abc-source/modules/myapp.nix"]
+            },
+            "services.openssh.enable": {
+                "loc": ["services", "openssh", "enable"],
+                "declarations": ["nixos/modules/services/networking/ssh/sshd.nix"]
+            }
+        }"#;
+        let root = parse(own).unwrap();
+        let paths: Vec<_> = root
+            .own_module_groups()
+            .into_iter()
+            .map(|group| group.path.join("."))
+            .collect();
+
+        assert_eq!(paths, ["my", "services.myapp"]);
+        assert!(parse(SAMPLE).unwrap().own_module_groups().is_empty());
     }
 
     #[test]
