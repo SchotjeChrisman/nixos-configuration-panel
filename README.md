@@ -42,7 +42,8 @@ The module installs the panel and links the option list of your system to
 NixOS builds that list as part of its own documentation, so
 `documentation.nixos.enable` has to stay on. The list holds the options of
 NixOS itself; to include the options of your own modules, also set
-`documentation.nixos.includeAllModules = true`.
+`documentation.nixos.includeAllModules = true`. Their groups are then listed
+first in the sidebar, under "Your modules".
 
 The panel works on a configuration in a folder of its own,
 `/var/lib/nixos-configuration-panel`, which the module creates for `owner`,
@@ -63,16 +64,30 @@ switches, numbers, text and lists of those.
 
 Changes are saved to `nixos-configuration-panel/<host name>.json` in that
 folder, with a module beside it, `<host name>.nix`, that sets them. Its values
-win over hand-written ones and lose to `lib.mkForce`. The panel never edits
-your own files: it asks you to add the import yourself and shows the line,
-`imports = [ ./nixos-configuration-panel/<host name>.nix ];`. In a git
+win over hand-written ones and lose to `lib.mkForce`. Lists are the exception:
+entries added in the panel join the list's other entries, which stay where they
+are written. A list set only by its default gets the default's entries copied
+in, since the panel's entries replace a default. An option without a control,
+such as a package or an attribute set, can be set as Nix text, which may use
+`pkgs`, `lib` and `config`; the panel checks that it parses before it is set.
+Named entries, such as the users in `users.users`, are listed on their group's
+page; a new one is added by name and exists once one of its options is set.
+The panel asks you to add
+the import and shows the line,
+`imports = [ ./nixos-configuration-panel/<host name>.nix ];`. With "Add It for
+Me" the panel adds it to the top-level `imports` of the folder's
+`configuration.nix` itself, changing nothing else in the file; a file of another
+shape is left to you. It edits no other file of yours. In a git
 folder the panel marks its two files with `git add --intent-to-add`, or the
 flake would not see them.
 
 ## Applying changes
 
-The Changes page lists what the panel has changed since it last applied a
-system. Build runs `nix build` as your own user, with a progress bar; nothing
+The Changes page lists what the panel has changed since the system the next
+boot starts: the panel's module puts its values into every system it builds
+(`/etc/nixos-configuration-panel/values.json`), so going back to a generation
+brings that generation's values back as the point of comparison. Discard
+Changes returns the panel's options to those values. Build runs `nix build` as your own user, with a progress bar; nothing
 becomes active yet. The result shows which services would start, stop or
 restart, which packages change version, and whether a restart is needed (a new
 kernel or initrd). A failed build shows Nix's error and its log.
